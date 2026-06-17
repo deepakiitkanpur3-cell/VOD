@@ -1,0 +1,101 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import LoginPage from "../page";
+
+const mockPush = jest.fn();
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush, replace: jest.fn(), back: jest.fn() }),
+}));
+
+// Silence deliberate console.error noise from failed async ops in these tests
+beforeAll(() => jest.spyOn(console, "error").mockImplementation(() => {}));
+afterAll(() => (console.error as jest.Mock).mockRestore());
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe("LoginPage", () => {
+  it("renders email input, password input, and sign-in button", () => {
+    render(<LoginPage />);
+    expect(screen.getByLabelText(/email address/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^password/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sign in/i })).toBeInTheDocument();
+  });
+
+  it("renders the platform name and institution", () => {
+    render(<LoginPage />);
+    expect(screen.getByText("VOD Platform")).toBeInTheDocument();
+    expect(screen.getByText("IIT Kanpur")).toBeInTheDocument();
+  });
+
+  it("shows an error when submitted with empty fields", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<LoginPage />);
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /please enter both email and password/i
+    );
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("shows an error when only email is provided", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<LoginPage />);
+    await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /please enter both email and password/i
+    );
+  });
+
+  it("toggles password visibility when the eye button is clicked", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<LoginPage />);
+    const passwordInput = screen.getByLabelText(/^password/i);
+    expect(passwordInput).toHaveAttribute("type", "password");
+
+    await user.click(screen.getByRole("button", { name: /show password/i }));
+    expect(passwordInput).toHaveAttribute("type", "text");
+
+    await user.click(screen.getByRole("button", { name: /hide password/i }));
+    expect(passwordInput).toHaveAttribute("type", "password");
+  });
+
+  it("disables submit button while loading", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<LoginPage />);
+    await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
+    await user.type(screen.getByLabelText(/^password/i), "password123");
+
+    const btn = screen.getByRole("button", { name: /sign in/i });
+    await user.click(btn);
+    expect(btn).toBeDisabled();
+  });
+
+  it("locks the form after 5 failed attempts", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<LoginPage />);
+
+    // Fill inputs once — values persist across submissions
+    await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
+    await user.type(screen.getByLabelText(/^password/i), "wrongpassword");
+
+    for (let i = 0; i < 5; i++) {
+      // Wait for button to be clickable (not loading)
+      const btn = await screen.findByRole("button", { name: /sign in/i });
+      await user.click(btn);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeInTheDocument());
+    }
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/locked/i);
+    expect(screen.getByLabelText(/email address/i)).toBeDisabled();
+    expect(screen.getByLabelText(/^password/i)).toBeDisabled();
+  }, 30000);
+});

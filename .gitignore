@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build output
+.next/
+dist/
+
+# Environment / secrets
+.env
+.env.local
+frontend/.env.local
+backend/.env
+
+# Uploads
+backend/uploads/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
