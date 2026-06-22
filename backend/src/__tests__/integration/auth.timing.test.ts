@@ -54,12 +54,14 @@ describe('OWASP-01 — login timing parity (10-sample median)', () => {
       // Known email:   DB returns user with validHash → full cost-12 KDF runs.
 
       // Act — unknown email batch
+      // Unique remoteAddress per request so the per-route rate limit (5/15min) never triggers.
       for (let i = 0; i < N; i++) {
         mockQuery.mockResolvedValueOnce({ rows: [] });
         const t0 = performance.now();
         await app.inject({
           method: 'POST',
           url: '/api/auth/login',
+          remoteAddress: `10.1.0.${i + 1}`,
           payload: { email: 'nobody@example.com', password: 'x' },
         });
         unknownTimes.push(performance.now() - t0);
@@ -79,6 +81,7 @@ describe('OWASP-01 — login timing parity (10-sample median)', () => {
         await app.inject({
           method: 'POST',
           url: '/api/auth/login',
+          remoteAddress: `10.2.0.${i + 1}`,
           payload: { email: 'admin@iitk.ac.in', password: 'x' }, // wrong password — compare still runs KDF
         });
         knownTimes.push(performance.now() - t0);

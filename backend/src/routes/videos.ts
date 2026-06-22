@@ -1,6 +1,8 @@
 import { FastifyInstance } from 'fastify';
 import { db } from '../db/client';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function videoRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
 
@@ -14,6 +16,9 @@ export async function videoRoutes(app: FastifyInstance) {
 
   // GET /api/videos/:id
   app.get<{ Params: { id: string } }>('/:id', async (request, reply) => {
+    if (!UUID_RE.test(request.params.id)) {
+      return reply.status(400).send({ error: 'Invalid video ID' });
+    }
     const { rows } = await db.query(
       'SELECT * FROM videos WHERE id = $1',
       [request.params.id]
@@ -57,11 +62,14 @@ export async function videoRoutes(app: FastifyInstance) {
         language = 'English',
       } = request.body;
 
+      // Strip HTML tags before storing (OWASP-05: stored XSS prevention)
+      const sanitizedTitle = title.replace(/<[^>]*>/g, '').trim();
+
       const { rows } = await db.query(
         `INSERT INTO videos (title, course, department, description, language, uploaded_by)
          VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING *`,
-        [title, course.toUpperCase(), department, description, language, request.user.sub]
+        [sanitizedTitle, course.toUpperCase(), department, description, language, request.user.sub]
       );
 
       return reply.status(201).send(rows[0]);
@@ -70,11 +78,19 @@ export async function videoRoutes(app: FastifyInstance) {
 
   // DELETE /api/videos/:id
   app.delete<{ Params: { id: string } }>('/:id', async (request, reply) => {
-    const { rowCount } = await db.query(
-      'DELETE FROM videos WHERE id = $1',
+    if (!UUID_RE.test(request.params.id)) {
+      return reply.status(400).send({ error: 'Invalid video ID' });
+    }
+    // Fetch before delete to enforce ownership (OWASP-08: IDOR prevention)
+    const { rows } = await db.query(
+      'SELECT uploaded_by FROM videos WHERE id = $1',
       [request.params.id]
     );
-    if (!rowCount) return reply.status(404).send({ error: 'Video not found' });
+    if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
+    if (rows[0].uploaded_by !== request.user.sub) {
+      return reply.status(403).send({ error: 'Forbidden' });
+    }
+    await db.query('DELETE FROM videos WHERE id = $1', [request.params.id]);
     return reply.status(204).send();
   });
 }

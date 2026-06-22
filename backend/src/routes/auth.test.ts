@@ -8,47 +8,31 @@ jest.mock('../db/client', () => ({
 
 jest.mock('bcryptjs', () => ({
   __esModule: true,
-  default: { compare: jest.fn() },
+  default: {
+    compare: jest.fn(),
+    hashSync: jest.fn().mockReturnValue('$2b$12$abcdefghijklmnopqrstuuEJUYwBxQ.K1IIgTd/h44P/Fj6U7jxe'),
+  },
 }));
 
 const mockQuery = db.query as jest.Mock;
 const mockCompare = (bcrypt as unknown as { compare: jest.Mock }).compare;
 
 describe('/api/auth routes', () => {
+  // Fresh app per test so the per-route rate-limit store never accumulates across tests.
   let app: Awaited<ReturnType<typeof buildApp>>;
   let authToken: string;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
+    jest.resetAllMocks();
     app = await buildApp({ logger: false });
-
-    // Obtain a valid token once for GET /me tests
-    mockQuery.mockResolvedValueOnce({
-      rows: [
-        {
-          id: 'user-1',
-          email: 'admin@iitk.ac.in',
-          password_hash: '$2b$12$hash',
-          role: 'admin',
-        },
-      ],
-    } as never);
-    mockCompare.mockResolvedValueOnce(true);
-
-    const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { email: 'admin@iitk.ac.in', password: 'correctpass' },
-    });
-    authToken = loginRes.json().token;
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
   });
 
-  afterAll(() => app.close());
-
-  beforeEach(() => jest.clearAllMocks());
+  afterEach(() => app.close());
 
   // ─── POST /api/auth/login ─────────────────────────────────────────────────
 
-  it('returns 200 with a JWT token on valid credentials', async () => {
+  it('returns 200 and sets httpOnly cookie on valid credentials', async () => {
     mockQuery.mockResolvedValueOnce({
       rows: [
         {
@@ -69,11 +53,10 @@ describe('/api/auth routes', () => {
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body).toHaveProperty('token');
-    expect(body.user).toMatchObject({
-      email: 'admin@iitk.ac.in',
-      role: 'admin',
-    });
+    expect(body).not.toHaveProperty('token');
+    expect(body.user).toMatchObject({ email: 'admin@iitk.ac.in', role: 'admin' });
+    const setCookie = res.headers['set-cookie'];
+    expect(setCookie).toBeDefined();
   });
 
   it('returns 401 when password is wrong', async () => {

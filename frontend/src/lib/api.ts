@@ -37,14 +37,10 @@ export const api = {
     const res = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ email, password }),
     });
-    const data = await handleResponse<{
-      token: string;
-      user: { id: string; email: string; role: string };
-    }>(res);
-    localStorage.setItem('vod_token', data.token);
-    return data;
+    return handleResponse<{ user: { id: string; email: string; role: string } }>(res);
   },
 
   logout() {

@@ -1,12 +1,20 @@
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { db } from '../db/client';
+
+// Pre-computed at startup so unknown-email path runs the same KDF cost as known-email path.
+// Prevents timing-based email enumeration (OWASP-01).
+const DUMMY_HASH = bcrypt.hashSync(randomBytes(32).toString('hex'), 12);
 
 export async function authRoutes(app: FastifyInstance) {
   // POST /api/auth/login
   app.post<{ Body: { email: string; password: string } }>(
     '/login',
     {
+      config: {
+        rateLimit: { max: 5, timeWindow: '15 minutes' },
+      },
       schema: {
         body: {
           type: 'object',
@@ -27,8 +35,7 @@ export async function authRoutes(app: FastifyInstance) {
       );
 
       const user = rows[0];
-      // Always run bcrypt compare to prevent timing attacks when user not found
-      const hash = user?.password_hash ?? '$2b$12$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+      const hash = user?.password_hash ?? DUMMY_HASH;
       const valid = await bcrypt.compare(password, hash);
 
       if (!user || !valid) {
@@ -40,10 +47,15 @@ export async function authRoutes(app: FastifyInstance) {
         { expiresIn: '8h' }
       );
 
-      return reply.send({
-        token,
-        user: { id: user.id, email: user.email, role: user.role },
-      });
+      return reply
+        .setCookie('vod_token', token, {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'strict',
+          path: '/',
+          maxAge: 8 * 60 * 60,
+        })
+        .send({ user: { id: user.id, email: user.email, role: user.role } });
     }
   );
 

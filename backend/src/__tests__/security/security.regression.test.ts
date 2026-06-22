@@ -57,12 +57,14 @@ describe('Security Regression Suite', () => {
     // Arrange — real bcrypt, no spy: the real KDF must run to expose the gap
 
     // Act — unknown email batch: DB returns no rows → dummy hash path is taken
+    // Unique remoteAddress per request so the per-route rate limit (5/15min) never triggers.
     for (let i = 0; i < N; i++) {
       mockQuery.mockResolvedValueOnce({ rows: [] });
       const t0 = performance.now();
       await app.inject({
         method: 'POST',
         url: '/api/auth/login',
+        remoteAddress: `10.1.0.${i + 1}`,
         payload: { email: 'ghost@example.com', password: 'x' },
       });
       unknownTimes.push(performance.now() - t0);
@@ -77,6 +79,7 @@ describe('Security Regression Suite', () => {
       await app.inject({
         method: 'POST',
         url: '/api/auth/login',
+        remoteAddress: `10.2.0.${i + 1}`,
         payload: { email: 'admin@iitk.ac.in', password: 'x' },
       });
       knownTimes.push(performance.now() - t0);
@@ -305,8 +308,8 @@ describe('Security Regression Suite', () => {
   it('given operator-B, when deleting a video uploaded by operator-A, then it returns 403', async () => {
     // Arrange — two distinct authenticated principals
     const tokenB = app.jwt.sign({ sub: 'user-b', email: 'b@iitk.ac.in', role: 'admin' });
-    // The DELETE query currently succeeds regardless of uploader
-    mockQuery.mockResolvedValueOnce({ rowCount: 1 });
+    // SELECT ownership check — video belongs to user-a, not user-b
+    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-a' }] });
 
     // Act — user-B attempts to delete a video owned by user-A
     const res = await app.inject({

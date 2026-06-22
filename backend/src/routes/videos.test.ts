@@ -8,14 +8,19 @@ jest.mock('../db/client', () => ({
 
 jest.mock('bcryptjs', () => ({
   __esModule: true,
-  default: { compare: jest.fn() },
+  default: {
+    compare: jest.fn(),
+    hashSync: jest.fn().mockReturnValue('$2b$12$abcdefghijklmnopqrstuuEJUYwBxQ.K1IIgTd/h44P/Fj6U7jxe'),
+  },
 }));
 
 const mockQuery = db.query as jest.Mock;
-const mockCompare = (bcrypt as unknown as { compare: jest.Mock }).compare;
+
+// Suppress unused import warning — bcrypt mock must be imported to be hoisted
+void (bcrypt as unknown);
 
 const VIDEO_STUB = {
-  id: 'vid-1',
+  id: '550e8400-e29b-41d4-a716-446655440000',
   title: 'Intro to Algorithms',
   course: 'CS101',
   department: 'Computer Science',
@@ -30,32 +35,17 @@ const VIDEO_STUB = {
   updated_at: '2026-01-01T00:00:00Z',
 };
 
+const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
+const OTHER_UUID = '00000000-0000-0000-0000-000000000000';
+
 describe('/api/videos routes', () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   let authToken: string;
 
   beforeAll(async () => {
     app = await buildApp({ logger: false });
-
-    // Get a valid auth token
-    mockQuery.mockResolvedValueOnce({
-      rows: [
-        {
-          id: 'user-1',
-          email: 'admin@iitk.ac.in',
-          password_hash: '$2b$12$hash',
-          role: 'admin',
-        },
-      ],
-    } as never);
-    mockCompare.mockResolvedValueOnce(true);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { email: 'admin@iitk.ac.in', password: 'pass' },
-    });
-    authToken = res.json().token;
+    // Sign directly — avoids login round-trip and is independent of OWASP-06 cookie fix
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
   });
 
   afterAll(() => app.close());
@@ -104,12 +94,12 @@ describe('/api/videos routes', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: '/api/videos/vid-1',
+      url: `/api/videos/${VALID_UUID}`,
       headers: { authorization: `Bearer ${authToken}` },
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ id: 'vid-1' });
+    expect(res.json()).toMatchObject({ id: VALID_UUID });
   });
 
   it('returns 404 when the video ID does not exist', async () => {
@@ -117,7 +107,7 @@ describe('/api/videos routes', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: '/api/videos/nonexistent',
+      url: `/api/videos/${OTHER_UUID}`,
       headers: { authorization: `Bearer ${authToken}` },
     });
 
@@ -125,10 +115,20 @@ describe('/api/videos routes', () => {
     expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
+  it('returns 400 for a non-UUID video ID', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/videos/not-a-uuid',
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(400);
+  });
+
   it('returns 401 for GET /:id without a token', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/api/videos/vid-1',
+      url: `/api/videos/${VALID_UUID}`,
     });
     expect(res.statusCode).toBe(401);
   });
@@ -218,11 +218,14 @@ describe('/api/videos routes', () => {
   // ─── DELETE /api/videos/:id ──────────────────────────────────────────────
 
   it('deletes a video and returns 204', async () => {
+    // SELECT ownership check — video belongs to user-1 (same as authToken.sub)
+    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-1' }] } as never);
+    // DELETE
     mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
 
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/videos/vid-1',
+      url: `/api/videos/${VALID_UUID}`,
       headers: { authorization: `Bearer ${authToken}` },
     });
 
@@ -230,11 +233,12 @@ describe('/api/videos routes', () => {
   });
 
   it('returns 404 when deleting a non-existent video', async () => {
-    mockQuery.mockResolvedValueOnce({ rowCount: 0 } as never);
+    // SELECT returns no rows → 404 without calling DELETE
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
 
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/videos/nonexistent',
+      url: `/api/videos/${OTHER_UUID}`,
       headers: { authorization: `Bearer ${authToken}` },
     });
 
@@ -242,10 +246,24 @@ describe('/api/videos routes', () => {
     expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
+  it('returns 403 when deleting a video owned by another user', async () => {
+    // SELECT returns a different owner
+    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'other-user' }] } as never);
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'Forbidden' });
+  });
+
   it('returns 401 for DELETE without a token', async () => {
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/videos/vid-1',
+      url: `/api/videos/${VALID_UUID}`,
     });
     expect(res.statusCode).toBe(401);
   });

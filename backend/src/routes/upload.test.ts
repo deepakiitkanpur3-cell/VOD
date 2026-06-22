@@ -12,7 +12,10 @@ jest.mock('../db/client', () => ({
 
 jest.mock('bcryptjs', () => ({
   __esModule: true,
-  default: { compare: jest.fn() },
+  default: {
+    compare: jest.fn(),
+    hashSync: jest.fn().mockReturnValue('$2b$12$abcdefghijklmnopqrstuuEJUYwBxQ.K1IIgTd/h44P/Fj6U7jxe'),
+  },
 }));
 
 jest.mock('fs', () => ({
@@ -83,25 +86,7 @@ describe('POST /api/videos/:id/upload', () => {
 
   beforeAll(async () => {
     app = await buildApp({ logger: false });
-
-    mockQuery.mockResolvedValueOnce({
-      rows: [
-        {
-          id: 'user-1',
-          email: 'admin@iitk.ac.in',
-          password_hash: '$2b$12$hash',
-          role: 'admin',
-        },
-      ],
-    } as never);
-    mockBcryptCompare.mockResolvedValueOnce(true);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { email: 'admin@iitk.ac.in', password: 'pass' },
-    });
-    authToken = res.json().token;
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
   });
 
   afterAll(() => app.close());
