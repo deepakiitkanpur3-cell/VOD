@@ -1,11 +1,16 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LoginPage from "../page";
+import { api } from "@/lib/api";
 
 const mockPush = jest.fn();
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, replace: jest.fn(), back: jest.fn() }),
+}));
+
+jest.mock("@/lib/api", () => ({
+  api: { login: jest.fn() },
 }));
 
 // Silence deliberate console.error noise from failed async ops in these tests
@@ -14,11 +19,8 @@ afterAll(() => (console.error as jest.Mock).mockRestore());
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.useFakeTimers();
-});
-
-afterEach(() => {
-  jest.useRealTimers();
+  // Default: login fails so error-path tests work without per-test setup
+  (api.login as jest.Mock).mockRejectedValue(new Error("Invalid email or password"));
 });
 
 describe("LoginPage", () => {
@@ -36,7 +38,7 @@ describe("LoginPage", () => {
   });
 
   it("shows an error when submitted with empty fields", async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const user = userEvent.setup();
     render(<LoginPage />);
     await user.click(screen.getByRole("button", { name: /sign in/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -46,7 +48,7 @@ describe("LoginPage", () => {
   });
 
   it("shows an error when only email is provided", async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const user = userEvent.setup();
     render(<LoginPage />);
     await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
     await user.click(screen.getByRole("button", { name: /sign in/i }));
@@ -56,7 +58,7 @@ describe("LoginPage", () => {
   });
 
   it("toggles password visibility when the eye button is clicked", async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const user = userEvent.setup();
     render(<LoginPage />);
     const passwordInput = screen.getByLabelText(/^password/i);
     expect(passwordInput).toHaveAttribute("type", "password");
@@ -69,7 +71,9 @@ describe("LoginPage", () => {
   });
 
   it("disables submit button while loading", async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    // Keep the promise pending so the loading state persists long enough to assert
+    (api.login as jest.Mock).mockImplementation(() => new Promise(() => {}));
+    const user = userEvent.setup();
     render(<LoginPage />);
     await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
     await user.type(screen.getByLabelText(/^password/i), "password123");
@@ -80,7 +84,7 @@ describe("LoginPage", () => {
   });
 
   it("locks the form after 5 failed attempts", async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const user = userEvent.setup();
     render(<LoginPage />);
 
     // Fill inputs once — values persist across submissions
@@ -97,5 +101,5 @@ describe("LoginPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/locked/i);
     expect(screen.getByLabelText(/email address/i)).toBeDisabled();
     expect(screen.getByLabelText(/^password/i)).toBeDisabled();
-  }, 30000);
+  });
 });

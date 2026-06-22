@@ -1,4 +1,4 @@
-import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
+import Fastify, { FastifyRequest, FastifyReply, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
@@ -9,8 +9,8 @@ import { authRoutes } from './routes/auth';
 import { videoRoutes } from './routes/videos';
 import { uploadRoutes } from './routes/upload';
 
-export async function buildApp() {
-  const app = Fastify({ logger: true });
+export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) {
+  const app = Fastify({ logger: opts.logger ?? true });
 
   // Security headers (SSDLC)
   await app.register(helmet);

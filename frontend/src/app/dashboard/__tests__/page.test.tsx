@@ -1,11 +1,51 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import DashboardPage from "../page";
+import { api } from "@/lib/api";
 
-// DashboardPage is a server component — no navigation hooks needed
+const mockReplace = jest.fn();
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: mockReplace, back: jest.fn() }),
+}));
+
+jest.mock("@/lib/api", () => ({
+  api: {
+    getVideos: jest.fn(),
+  },
+}));
+
+const mockVideos = [
+  {
+    id: "vid-1",
+    title: "Introduction to Algorithms",
+    course: "CS101",
+    department: "Computer Science",
+    description: "Intro lecture",
+    language: "English",
+    status: "ready" as const,
+    file_size_bytes: 104857600,
+    original_filename: "algo.mp4",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.spyOn(Storage.prototype, "getItem").mockReturnValue("fake-token");
+  (api.getVideos as jest.Mock).mockResolvedValue(mockVideos);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
 describe("DashboardPage", () => {
   it("renders the Admin Dashboard heading", () => {
     render(<DashboardPage />);
-    expect(screen.getByRole("heading", { name: /admin dashboard/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /admin dashboard/i })
+    ).toBeInTheDocument();
   });
 
   it("renders the Upload Video button that points to /upload/details", () => {
@@ -15,23 +55,56 @@ describe("DashboardPage", () => {
     expect(link).toHaveAttribute("href", "/upload/details");
   });
 
-  it("renders all three stat cards", () => {
+  it("renders all three stat card labels", () => {
     render(<DashboardPage />);
     expect(screen.getByText("Total Videos")).toBeInTheDocument();
-    expect(screen.getByText("Total Views")).toBeInTheDocument();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
     expect(screen.getByText("Storage Used")).toBeInTheDocument();
   });
 
-  it("renders the Recent Videos table with correct column headers", () => {
+  it("renders the Recent Videos table with correct column headers after loading", async () => {
     render(<DashboardPage />);
-    expect(screen.getByText("Title")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText("Title")).toBeInTheDocument()
+    );
     expect(screen.getByText("Course")).toBeInTheDocument();
     expect(screen.getByText("Status")).toBeInTheDocument();
     expect(screen.getByText("Uploaded")).toBeInTheDocument();
   });
 
-  it("renders at least one video row in the table", () => {
+  it("renders video rows returned by the API", async () => {
     render(<DashboardPage />);
-    expect(screen.getByText("Introduction to Algorithms")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Introduction to Algorithms")
+      ).toBeInTheDocument()
+    );
+    expect(screen.getByText("CS101")).toBeInTheDocument();
+  });
+
+  it("redirects to /login when no token is present", async () => {
+    jest.spyOn(Storage.prototype, "getItem").mockReturnValue(null);
+    render(<DashboardPage />);
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith("/login")
+    );
+  });
+
+  it("shows empty state when no videos exist", async () => {
+    (api.getVideos as jest.Mock).mockResolvedValue([]);
+    render(<DashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByText(/no videos yet/i)).toBeInTheDocument()
+    );
+  });
+
+  it("shows an error message when the API call fails", async () => {
+    (api.getVideos as jest.Mock).mockRejectedValue(
+      new Error("Network error")
+    );
+    render(<DashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByText(/network error/i)).toBeInTheDocument()
+    );
   });
 });
