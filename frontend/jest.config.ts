@@ -16,6 +16,17 @@ const config: Config = {
     "!src/**/*.d.ts",
     "!src/**/layout.tsx",
   ],
+  coverageReporters: ["text", "lcov", "json-summary"],
 };
 
-export default createJestConfig(config);
+// msw v2 ships ESM dependencies (rettime, headers-polyfill, @open-draft/deferred-promise).
+// Next.js's default transformIgnorePatterns blocks node_modules, so we override it
+// to allow those specific packages to be transformed by Babel/ts-jest.
+export default async () => {
+  const cfg = await createJestConfig(config)();
+  cfg.transformIgnorePatterns = [
+    // Allow Jest to transform msw v2's ESM-only dependencies
+    "/node_modules/(?!(rettime|headers-polyfill|until-async|set-cookie-parser|@open-draft\\/deferred-promise)/)",
+  ];
+  return cfg;
+};
