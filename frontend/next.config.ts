@@ -30,7 +30,7 @@ const securityHeaders = [
       // Video will be served from MinIO/S3 — add those origins here when known
       "media-src 'self' blob:",
       "img-src 'self' data: blob:",
-      "connect-src 'self'",
+      `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
       "frame-ancestors 'none'",
     ].join("; "),
   },
