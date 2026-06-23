@@ -9,6 +9,7 @@ import { config } from './config';
 import { authRoutes } from './routes/auth';
 import { videoRoutes } from './routes/videos';
 import { uploadRoutes } from './routes/upload';
+import { analyticsRoutes } from './routes/analytics';
 
 export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) {
   const app = Fastify({ logger: opts.logger ?? true });
@@ -61,9 +62,10 @@ export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) 
   });
 
   // Routes
-  await app.register(authRoutes,  { prefix: '/api/auth' });
-  await app.register(videoRoutes, { prefix: '/api/videos' });
-  await app.register(uploadRoutes, { prefix: '/api/videos' });
+  await app.register(authRoutes,     { prefix: '/api/auth' });
+  await app.register(videoRoutes,    { prefix: '/api/videos' });
+  await app.register(uploadRoutes,   { prefix: '/api/videos' });
+  await app.register(analyticsRoutes, { prefix: '/api/analytics' });
 
   app.get('/health', async () => ({ status: 'ok' }));
 

@@ -20,6 +20,20 @@ export interface User {
   role: string;
 }
 
+export interface Analytics {
+  summary: {
+    totalVideos: number;
+    readyCount: number;
+    transcodingCount: number;
+    pendingCount: number;
+    storageBytes: number;
+    departmentCount: number;
+  };
+  byStatus: { status: string; count: number }[];
+  byDepartment: { department: string; count: number; storageBytes: number }[];
+  uploadsByDay: { date: string; count: number }[];
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -78,6 +92,11 @@ export const api = {
   async getVideo(id: string): Promise<Video> {
     const res = await fetch(`${BASE}/api/videos/${id}`, { credentials: 'include' });
     return handleResponse<Video>(res);
+  },
+
+  async getAnalytics(): Promise<Analytics> {
+    const res = await fetch(`${BASE}/api/analytics`, { credentials: 'include' });
+    return handleResponse<Analytics>(res);
   },
 
   // Uses XHR so we get upload progress events
