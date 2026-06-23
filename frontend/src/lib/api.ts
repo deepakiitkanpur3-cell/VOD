@@ -14,14 +14,10 @@ export interface Video {
   updated_at: string;
 }
 
-function getToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('vod_token');
-}
-
-function authHeaders(): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+export interface User {
+  id: string;
+  email: string;
+  role: string;
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {
@@ -33,18 +29,29 @@ async function handleResponse<T>(res: Response): Promise<T> {
 }
 
 export const api = {
-  async login(email: string, password: string) {
+  async login(email: string, password: string): Promise<{ user: User }> {
     const res = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({ email, password }),
     });
-    return handleResponse<{ user: { id: string; email: string; role: string } }>(res);
+    return handleResponse<{ user: User }>(res);
   },
 
-  logout() {
-    localStorage.removeItem('vod_token');
+  async logout(): Promise<void> {
+    await fetch(`${BASE}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('vod_user');
+    }
+  },
+
+  async me(): Promise<User> {
+    const res = await fetch(`${BASE}/api/auth/me`, { credentials: 'include' });
+    return handleResponse<User>(res);
   },
 
   async createVideo(payload: {
@@ -56,19 +63,20 @@ export const api = {
   }): Promise<Video> {
     const res = await fetch(`${BASE}/api/videos`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify(payload),
     });
     return handleResponse<Video>(res);
   },
 
   async getVideos(): Promise<Video[]> {
-    const res = await fetch(`${BASE}/api/videos`, { headers: authHeaders() });
+    const res = await fetch(`${BASE}/api/videos`, { credentials: 'include' });
     return handleResponse<Video[]>(res);
   },
 
   async getVideo(id: string): Promise<Video> {
-    const res = await fetch(`${BASE}/api/videos/${id}`, { headers: authHeaders() });
+    const res = await fetch(`${BASE}/api/videos/${id}`, { credentials: 'include' });
     return handleResponse<Video>(res);
   },
 
@@ -81,8 +89,7 @@ export const api = {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${BASE}/api/videos/${videoId}/upload`);
-      const token = getToken();
-      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.withCredentials = true;
 
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));

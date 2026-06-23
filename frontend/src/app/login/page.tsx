@@ -38,7 +38,8 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-      await api.login(email.trim(), password);
+      const { user } = await api.login(email.trim(), password);
+      localStorage.setItem('vod_user', JSON.stringify(user));
       router.push("/dashboard");
     } catch (err: unknown) {
       const next = attempts + 1;

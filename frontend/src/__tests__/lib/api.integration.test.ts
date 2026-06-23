@@ -6,19 +6,12 @@
 
 // TEST TYPE: integration
 // COVERS: frontend/src/lib/api.ts — all exported api.* methods
-// MUST FAIL BEFORE FIX:
-//   login() localStorage test  → yes  — api.ts:46 stores 'undefined' when token not in body
-//   login() 401 throws         → no   — handleResponse already throws on !res.ok
-//   uploadFile() onProgress    → no   — progress callback already fires correctly
-//   getVideos() 200            → no   — returns typed array correctly
-//   getVideos() no token       → no   — throws on 401 correctly
-//
+
 // msw intercepts fetch at the Node.js network layer — no live server needed.
 // XMLHttpRequest (uploadFile) is mocked directly because msw does not simulate
 // upload progress events when running in the Node/jsdom test environment.
 
-// Node environment lacks window/localStorage — api.ts guards on typeof window and uses localStorage.
-// Define both so the module initialises correctly without importing jsdom.
+// Node environment lacks window/localStorage — define both so the module initialises correctly.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (global as any).window = global;
 
@@ -58,8 +51,7 @@ const VIDEO_FIXTURE: Video = {
 // ─── MSW server ──────────────────────────────────────────────────────────────
 
 const server = setupServer(
-  // Login: returns user only (no token in body) + Set-Cookie to simulate post-fix behaviour.
-  // The current api.ts still tries to store data.token → stores 'undefined' in localStorage.
+  // Login: returns user only (no token in body) + Set-Cookie to simulate httpOnly cookie auth.
   http.post(`${BASE}/api/auth/login`, async ({ request }) => {
     const body = await request.json() as { email: string; password: string };
 
@@ -82,13 +74,17 @@ const server = setupServer(
     );
   }),
 
-  // Videos: returns array when Authorization is present; 401 when missing.
-  http.get(`${BASE}/api/videos`, ({ request }) => {
-    if (!request.headers.get('Authorization')) {
-      return HttpResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  // Videos: cookie-based auth — the browser sends the httpOnly cookie automatically.
+  // In the Node test environment we simulate the server side: always return 200 unless
+  // a per-test override forces 401 (see the "throws" test below).
+  http.get(`${BASE}/api/videos`, () => {
     return HttpResponse.json([VIDEO_FIXTURE]);
-  })
+  }),
+
+  // Logout
+  http.post(`${BASE}/api/auth/logout`, () => {
+    return HttpResponse.json({ ok: true });
+  }),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }));
@@ -107,14 +103,8 @@ describe('api.login()', () => {
   it(
     'given a server that returns the token only in Set-Cookie (httpOnly), when login succeeds, then vod_token is not stored in localStorage',
     async () => {
-      // Arrange — MSW handler returns { user } with Set-Cookie, no "token" field in body
-
-      // Act
       await api.login('admin@iitk.ac.in', 'correct-password');
 
-      // Assert
-      // FAILS: api.ts line 46 does localStorage.setItem('vod_token', data.token)
-      // data.token is undefined (not in the response body) → localStorage stores the string 'undefined'
       expect(localStorage.getItem('vod_token')).toBeNull();
     }
   );
@@ -122,9 +112,6 @@ describe('api.login()', () => {
   it(
     'given a server that returns 401 with an error message, when login is called with wrong credentials, then it throws with the parsed error message',
     async () => {
-      // Arrange — MSW handler returns 401 for any password != 'correct-password'
-
-      // Act + Assert
       await expect(
         api.login('admin@iitk.ac.in', 'wrong-password')
       ).rejects.toThrow('Invalid email or password');
@@ -136,17 +123,16 @@ describe('api.uploadFile()', () => {
   it(
     'given an XHR upload with progress events, when onProgress is provided, then it is called with integer percentage values between 0 and 100',
     async () => {
-      // Arrange — mock XMLHttpRequest to simulate upload progress synchronously
       const OrigXHR = global.XMLHttpRequest;
       const progressValues: number[] = [];
 
       function MockXHR(this: Record<string, unknown>) {
         this.open = jest.fn();
         this.setRequestHeader = jest.fn();
+        this.withCredentials = false;
         this.upload = {} as XMLHttpRequestUpload;
         this.send = jest.fn().mockImplementation(() => {
           const upload = this.upload as { onprogress?: (e: ProgressEvent) => void };
-          // Fire two progress events then resolve
           upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 } as ProgressEvent);
           upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 } as ProgressEvent);
           this.status = 200;
@@ -155,14 +141,11 @@ describe('api.uploadFile()', () => {
         });
       }
       global.XMLHttpRequest = MockXHR as unknown as typeof XMLHttpRequest;
-      localStorage.setItem('vod_token', 'fake-token');
 
-      // Act
       await api.uploadFile('video-123', new File(['v'], 'lecture.mp4', { type: 'video/mp4' }), (pct) =>
         progressValues.push(pct)
       );
 
-      // Assert
       expect(progressValues.length).toBeGreaterThan(0);
       progressValues.forEach((pct) => {
         expect(pct).toBeGreaterThanOrEqual(0);
@@ -170,7 +153,6 @@ describe('api.uploadFile()', () => {
         expect(Number.isInteger(pct)).toBe(true);
       });
 
-      // Cleanup
       global.XMLHttpRequest = OrigXHR;
     }
   );
@@ -178,15 +160,10 @@ describe('api.uploadFile()', () => {
 
 describe('api.getVideos()', () => {
   it(
-    'given a valid token in localStorage, when fetching videos, then it returns a typed Video array',
+    'given a valid session cookie (sent automatically by the browser), when fetching videos, then it returns a typed Video array',
     async () => {
-      // Arrange
-      localStorage.setItem('vod_token', 'valid-token');
-
-      // Act
       const videos = await api.getVideos();
 
-      // Assert
       expect(Array.isArray(videos)).toBe(true);
       expect(videos).toHaveLength(1);
       expect(videos[0]).toMatchObject<Partial<Video>>({
@@ -199,11 +176,14 @@ describe('api.getVideos()', () => {
   );
 
   it(
-    'given no token in localStorage, when fetching videos, then it throws an authentication error',
+    'given an expired or missing session, when the server returns 401, then it throws an authentication error',
     async () => {
-      // Arrange — localStorage is already clear (afterEach clears it)
+      server.use(
+        http.get(`${BASE}/api/videos`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        )
+      );
 
-      // Act + Assert
       await expect(api.getVideos()).rejects.toThrow();
     }
   );

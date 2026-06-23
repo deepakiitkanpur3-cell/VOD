@@ -68,4 +68,11 @@ export async function authRoutes(app: FastifyInstance) {
     if (rows.length === 0) return reply.status(404).send({ error: 'User not found' });
     return reply.send(rows[0]);
   });
+
+  // POST /api/auth/logout
+  app.post('/logout', async (_request, reply) => {
+    return reply
+      .clearCookie('vod_token', { path: '/' })
+      .send({ ok: true });
+  });
 }
