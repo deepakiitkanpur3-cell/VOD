@@ -2,12 +2,23 @@ import { render, screen } from "@testing-library/react";
 import Sidebar from "../Sidebar";
 
 const mockPathname = jest.fn(() => "/dashboard");
+const mockPush = jest.fn();
 
 jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname(),
+  useRouter:   () => ({ push: mockPush }),
+}));
+
+jest.mock("@/lib/api", () => ({
+  api: { logout: jest.fn() },
 }));
 
 describe("Sidebar", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPathname.mockReturnValue("/dashboard");
+  });
+
   it("renders all navigation items", () => {
     render(<Sidebar />);
     expect(screen.getByRole("link", { name: /dashboard/i })).toBeInTheDocument();
@@ -26,20 +37,22 @@ describe("Sidebar", () => {
     mockPathname.mockReturnValue("/dashboard");
     render(<Sidebar />);
     const link = screen.getByRole("link", { name: /dashboard/i });
-    expect(link).toHaveClass("bg-blue-600");
+    expect(link).toHaveClass("bg-indigo-50");
+    expect(link).toHaveClass("text-indigo-700");
   });
 
   it("does not highlight Dashboard when on a different route", () => {
     mockPathname.mockReturnValue("/upload/details");
     render(<Sidebar />);
     const dashLink = screen.getByRole("link", { name: /dashboard/i });
-    expect(dashLink).not.toHaveClass("bg-blue-600");
+    expect(dashLink).not.toHaveClass("bg-indigo-50");
   });
 
   it("highlights Upload Video when pathname starts with /upload", () => {
     mockPathname.mockReturnValue("/upload/details");
     render(<Sidebar />);
     const uploadLink = screen.getByRole("link", { name: /upload video/i });
-    expect(uploadLink).toHaveClass("bg-blue-600");
+    expect(uploadLink).toHaveClass("bg-indigo-50");
+    expect(uploadLink).toHaveClass("text-indigo-700");
   });
 });

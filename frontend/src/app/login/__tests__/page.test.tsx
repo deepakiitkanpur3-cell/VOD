@@ -33,8 +33,9 @@ describe("LoginPage", () => {
 
   it("renders the platform name and institution", () => {
     render(<LoginPage />);
-    expect(screen.getByText("VOD Platform")).toBeInTheDocument();
-    expect(screen.getByText("IIT Kanpur")).toBeInTheDocument();
+    // Both appear in the hero panel and the mobile fallback — at least one must be present
+    expect(screen.getAllByText("VOD Platform").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("IIT Kanpur").length).toBeGreaterThan(0);
   });
 
   it("shows an error when submitted with empty fields", async () => {

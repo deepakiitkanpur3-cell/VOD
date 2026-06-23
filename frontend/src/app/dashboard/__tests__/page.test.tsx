@@ -41,10 +41,10 @@ afterEach(() => {
 });
 
 describe("DashboardPage", () => {
-  it("renders the Admin Dashboard heading", () => {
+  it("renders the Video Library heading", () => {
     render(<DashboardPage />);
     expect(
-      screen.getByRole("heading", { name: /admin dashboard/i })
+      screen.getByRole("heading", { name: /video library/i })
     ).toBeInTheDocument();
   });
 
@@ -62,14 +62,14 @@ describe("DashboardPage", () => {
     expect(screen.getByText("Storage Used")).toBeInTheDocument();
   });
 
-  it("renders the Recent Videos table with correct column headers after loading", async () => {
+  it("renders the video grid with course and status visible after loading", async () => {
     render(<DashboardPage />);
     await waitFor(() =>
-      expect(screen.getByText("Title")).toBeInTheDocument()
+      expect(screen.getByText("Introduction to Algorithms")).toBeInTheDocument()
     );
-    expect(screen.getByText("Course")).toBeInTheDocument();
-    expect(screen.getByText("Status")).toBeInTheDocument();
-    expect(screen.getByText("Uploaded")).toBeInTheDocument();
+    expect(screen.getByText("CS101")).toBeInTheDocument();
+    // "Ready" appears in the stat card label and the filter chip
+    expect(screen.getAllByText(/^ready$/i).length).toBeGreaterThan(0);
   });
 
   it("renders video rows returned by the API", async () => {
