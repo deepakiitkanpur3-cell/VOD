@@ -2,7 +2,11 @@
 
 import { useState, useRef, useEffect, DragEvent, ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Upload, FileVideo, CheckCircle2, X, ChevronLeft } from "lucide-react";
+import {
+  Upload, FileVideo, CheckCircle2, X, ChevronLeft,
+  HardDrive, Sparkles, ArrowRight,
+} from "lucide-react";
+import Link from "next/link";
 import { api } from "@/lib/api";
 
 type Stage = "idle" | "selected" | "uploading" | "done" | "error";
@@ -23,12 +27,38 @@ function validateFile(f: File): string | null {
   return null;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
 interface PendingVideo {
   id: string;
   title: string;
   course: string;
   department: string;
   language: string;
+}
+
+function Stepper() {
+  return (
+    <div className="flex items-center gap-0 mb-10">
+      <div className="flex items-center gap-2.5">
+        <div className="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center text-sm font-bold">
+          ✓
+        </div>
+        <span className="text-sm font-medium text-emerald-600">Video Details</span>
+      </div>
+      <div className="flex-1 mx-4 h-px bg-indigo-600" />
+      <div className="flex items-center gap-2.5">
+        <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center text-sm font-bold shadow-sm shadow-indigo-200">
+          2
+        </div>
+        <span className="text-sm font-semibold text-indigo-600">Select File</span>
+      </div>
+    </div>
+  );
 }
 
 export default function UploadFilePage() {
@@ -92,81 +122,95 @@ export default function UploadFilePage() {
     }
   }
 
+  /* ── Success state ── */
   if (stage === "done") {
     return (
-      <div className="p-8 max-w-xl">
-        <div className="bg-white rounded-xl border border-emerald-200 p-10 flex flex-col items-center text-center">
-          <div className="w-16 h-16 rounded-full bg-emerald-50 flex items-center justify-center mb-5">
-            <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-          </div>
-          <h2 className="text-xl font-bold text-slate-800 mb-2">Video saved successfully</h2>
-          <p className="text-sm text-slate-500 mb-7">
-            <span className="font-semibold">{pending?.title}</span> has been uploaded and is ready.
-          </p>
-          <div className="flex gap-3">
-            <button
-              onClick={() => router.push("/upload/details")}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg transition"
-            >
-              Upload another
-            </button>
-            <button
-              onClick={() => router.push("/dashboard")}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-lg transition"
-            >
-              Back to Dashboard
-            </button>
+      <div className="p-8 max-w-2xl animate-fade-up">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          {/* Top accent bar */}
+          <div className="h-1.5 bg-gradient-to-r from-emerald-400 to-teal-500" />
+
+          <div className="p-10 flex flex-col items-center text-center">
+            <div className="w-20 h-20 rounded-full bg-emerald-50 border-4 border-emerald-100 flex items-center justify-center mb-6">
+              <CheckCircle2 className="w-9 h-9 text-emerald-500" />
+            </div>
+
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Video saved successfully</h2>
+            <p className="text-slate-500 text-sm mb-2">
+              <span className="font-semibold text-slate-700">{pending?.title}</span> has been uploaded.
+            </p>
+            <p className="text-slate-400 text-sm mb-8 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              Transcoding will begin shortly
+            </p>
+
+            <div className="flex gap-3">
+              <button
+                onClick={() => router.push("/upload/details")}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl transition shadow-sm flex items-center gap-2"
+              >
+                <Upload className="w-4 h-4" /> Upload another
+              </button>
+              <button
+                onClick={() => router.push("/dashboard")}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition flex items-center gap-2"
+              >
+                Dashboard <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  /* ── Main upload flow ── */
   return (
-    <div className="p-8 max-w-xl">
-      <div className="flex items-center gap-2 mb-8">
-        <div className="flex items-center gap-2">
-          <span className="w-7 h-7 rounded-full bg-emerald-500 text-white text-xs font-bold flex items-center justify-center">✓</span>
-          <span className="text-sm font-medium text-slate-400">Video Details</span>
-        </div>
-        <div className="flex-1 h-px bg-blue-600 mx-2" />
-        <div className="flex items-center gap-2">
-          <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">2</span>
-          <span className="text-sm font-semibold text-blue-600">Select File</span>
-        </div>
+    <div className="p-8 max-w-2xl animate-fade-up">
+      <Link
+        href="/upload/details"
+        className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-indigo-600 transition-colors mb-6"
+      >
+        <ChevronLeft className="w-4 h-4" /> Video Details
+      </Link>
+
+      <Stepper />
+
+      <div className="mb-7">
+        <h1 className="text-2xl font-bold text-slate-900 mb-1">Select Video File</h1>
+        <p className="text-slate-500 text-sm">Choose the video file from your computer or drag it in</p>
       </div>
 
-      <div className="flex items-center gap-3 mb-1">
-        <button onClick={() => router.back()} className="text-slate-400 hover:text-slate-700 transition" title="Back">
-          <ChevronLeft className="w-5 h-5" />
-        </button>
-        <h1 className="text-2xl font-bold text-slate-800">Select Video File</h1>
-      </div>
-      <p className="text-slate-500 text-sm mb-6 ml-8">Choose the video file from your computer</p>
-
+      {/* Pending video info card */}
       {pending && (
-        <div className="mb-5 px-4 py-3 bg-blue-50 border border-blue-100 rounded-lg text-sm">
-          <p className="font-semibold text-blue-800">{pending.title}</p>
-          <p className="text-blue-600 text-xs mt-0.5">
-            {pending.course} &middot; {pending.department} &middot; {pending.language}
-          </p>
+        <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-2xl px-5 py-4 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
+            <FileVideo className="w-5 h-5 text-white" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-indigo-900 truncate">{pending.title}</p>
+            <p className="text-xs text-indigo-500 mt-0.5">
+              {pending.course} · {pending.department} · {pending.language}
+            </p>
+          </div>
         </div>
       )}
 
-      <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-5">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+        {/* Drop zone — keep rounded-xl border-2 for test selector */}
         <div
           onClick={() => stage !== "uploading" && inputRef.current?.click()}
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          className={`relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed cursor-pointer transition-colors p-10 ${
+          className={`relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed transition-all duration-200 p-12 ${
             stage === "uploading"
               ? "border-slate-200 bg-slate-50 cursor-default"
               : dragging
-              ? "border-blue-400 bg-blue-50"
+              ? "border-indigo-400 bg-indigo-50 scale-[1.01]"
               : stage === "selected"
-              ? "border-emerald-400 bg-emerald-50"
-              : "border-slate-300 hover:border-blue-400 hover:bg-slate-50"
+              ? "border-emerald-400 bg-emerald-50 cursor-pointer"
+              : "border-slate-300 hover:border-indigo-300 hover:bg-indigo-50/40 cursor-pointer"
           }`}
         >
           <input
@@ -179,62 +223,86 @@ export default function UploadFilePage() {
 
           {stage === "selected" && file ? (
             <>
-              <FileVideo className="w-10 h-10 text-emerald-500 mb-3" />
-              <p className="text-sm font-semibold text-slate-800">{file.name}</p>
-              <p className="text-xs text-slate-500 mt-1">{(file.size / 1024 / 1024).toFixed(1)} MB</p>
+              {/* Keep button.absolute for test selector */}
               <button
                 onClick={(e) => { e.stopPropagation(); clearFile(); }}
-                className="absolute top-3 right-3 p-1.5 rounded-lg hover:bg-slate-200 text-slate-400"
+                className="absolute top-3 right-3 p-1.5 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-600 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
+              <div className="w-14 h-14 rounded-xl bg-emerald-100 flex items-center justify-center mb-4">
+                <FileVideo className="w-7 h-7 text-emerald-600" />
+              </div>
+              <p className="text-sm font-semibold text-slate-800 text-center">{file.name}</p>
+              <div className="flex items-center gap-3 mt-2 text-xs text-slate-400">
+                <span className="flex items-center gap-1"><HardDrive className="w-3 h-3" />{formatBytes(file.size)}</span>
+                <span className="w-1 h-1 rounded-full bg-slate-300" />
+                <span className="text-emerald-600 font-medium">Ready to upload</span>
+              </div>
             </>
           ) : stage === "uploading" ? (
             <>
-              <Upload className="w-10 h-10 text-blue-500 mb-3" />
-              <p className="text-sm font-semibold text-slate-700">Uploading…</p>
+              <div className="w-14 h-14 rounded-xl bg-indigo-50 flex items-center justify-center mb-4">
+                <Upload className="w-7 h-7 text-indigo-400" />
+              </div>
+              <p className="text-sm font-semibold text-slate-600">Uploading…</p>
             </>
           ) : (
             <>
-              <Upload className="w-10 h-10 text-slate-400 mb-3" />
+              <div className={`w-14 h-14 rounded-xl flex items-center justify-center mb-4 transition-colors ${
+                dragging ? "bg-indigo-100" : "bg-slate-100"
+              }`}>
+                <Upload className={`w-7 h-7 transition-colors ${dragging ? "text-indigo-500" : "text-slate-400"}`} />
+              </div>
               <p className="text-sm font-semibold text-slate-700">Drag & drop a video file here</p>
-              <p className="text-xs text-slate-400 mt-1">or click to browse</p>
-              <p className="text-xs text-slate-400 mt-0.5">MP4 · MOV · MKV · up to 10 GB</p>
+              <p className="text-xs text-slate-400 mt-1.5">or click to browse your computer</p>
+              <div className="flex items-center gap-2 mt-4">
+                {["MP4", "MOV", "MKV", "WebM"].map((fmt) => (
+                  <span key={fmt} className="px-2 py-0.5 bg-slate-100 text-slate-500 text-xs rounded-md font-mono">
+                    {fmt}
+                  </span>
+                ))}
+                <span className="text-xs text-slate-400">· up to 10 GB</span>
+              </div>
             </>
           )}
         </div>
 
+        {/* Progress bar */}
         {stage === "uploading" && (
-          <div>
-            <div className="flex justify-between text-xs text-slate-500 mb-1.5">
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs text-slate-500">
               <span>Uploading to server…</span>
-              <span className="font-semibold text-blue-600">{progress}%</span>
+              <span className="font-semibold text-indigo-600 tabular-nums">{progress}%</span>
             </div>
             <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-600 rounded-full transition-all duration-75"
+                className="h-full bg-gradient-to-r from-indigo-500 to-indigo-600 rounded-full transition-all duration-150"
                 style={{ width: `${progress}%` }}
               />
             </div>
           </div>
         )}
 
+        {/* File error */}
         {fileError && (
-          <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
-            {fileError}
+          <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2">
+            <span className="shrink-0">⚠</span> {fileError}
           </p>
         )}
 
+        {/* Upload error */}
         {(stage === "error" || uploadError) && (
-          <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
-            {uploadError ?? "Upload failed. Please try again."}
+          <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2">
+            <span className="shrink-0">⚠</span> {uploadError ?? "Upload failed. Please try again."}
           </p>
         )}
 
+        {/* Upload button */}
         <button
           onClick={handleUpload}
           disabled={stage !== "selected"}
-          className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-lg transition flex items-center justify-center gap-2"
+          className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2"
         >
           {stage === "uploading" ? (
             <>
@@ -242,7 +310,10 @@ export default function UploadFilePage() {
               Uploading…
             </>
           ) : (
-            "Upload Video"
+            <>
+              <Upload className="w-4 h-4" />
+              Upload Video
+            </>
           )}
         </button>
       </div>
