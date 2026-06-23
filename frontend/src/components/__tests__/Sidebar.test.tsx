@@ -24,7 +24,7 @@ describe("Sidebar", () => {
     expect(screen.getByRole("link", { name: /dashboard/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /upload video/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /analytics/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /api keys/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /team/i })).toBeInTheDocument();
   });
 
   it("renders the platform name and institution", () => {

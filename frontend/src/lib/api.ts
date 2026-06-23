@@ -20,6 +20,13 @@ export interface User {
   role: string;
 }
 
+export interface TeamUser {
+  id: string;
+  email: string;
+  role: string;
+  created_at: string;
+}
+
 export interface Analytics {
   summary: {
     totalVideos: number;
@@ -97,6 +104,21 @@ export const api = {
   async getAnalytics(): Promise<Analytics> {
     const res = await fetch(`${BASE}/api/analytics`, { credentials: 'include' });
     return handleResponse<Analytics>(res);
+  },
+
+  async getUsers(): Promise<TeamUser[]> {
+    const res = await fetch(`${BASE}/api/users`, { credentials: 'include' });
+    return handleResponse<TeamUser[]>(res);
+  },
+
+  async createUser(payload: { email: string; password: string; role: string }): Promise<TeamUser> {
+    const res = await fetch(`${BASE}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<TeamUser>(res);
   },
 
   // Uses XHR so we get upload progress events

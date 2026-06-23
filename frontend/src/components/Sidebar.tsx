@@ -3,14 +3,14 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { LayoutDashboard, Video, BarChart2, Key, Play, LogOut } from "lucide-react";
+import { LayoutDashboard, Video, BarChart2, Users, Play, LogOut } from "lucide-react";
 import { api } from "@/lib/api";
 
 const nav = [
   { href: "/dashboard",      label: "Dashboard",    icon: LayoutDashboard },
   { href: "/upload/details", label: "Upload Video", icon: Video },
   { href: "/analytics",      label: "Analytics",    icon: BarChart2 },
-  { href: "/api-keys",       label: "API Keys",     icon: Key },
+  { href: "/team",           label: "Team",         icon: Users },
 ];
 
 export default function Sidebar() {
