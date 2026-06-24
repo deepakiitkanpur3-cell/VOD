@@ -1,11 +1,15 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
-  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
   email         VARCHAR(254) UNIQUE NOT NULL,
-  password_hash TEXT        NOT NULL,
-  role          VARCHAR(20) NOT NULL DEFAULT 'admin',
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  password_hash TEXT         NOT NULL,
+  role          VARCHAR(20)  NOT NULL DEFAULT 'admin',
+  username      VARCHAR(100) UNIQUE,
+  org_name      VARCHAR(200),
+  phone         VARCHAR(20),
+  logo_url      TEXT,
+  created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS videos (

@@ -20,6 +20,15 @@ export interface User {
   role: string;
 }
 
+export interface RegisterPayload {
+  org_name: string;
+  username: string;
+  email: string;
+  password: string;
+  phone: string;
+  logo_url?: string;
+}
+
 export interface TeamUser {
   id: string;
   email: string;
@@ -50,6 +59,16 @@ async function handleResponse<T>(res: Response): Promise<T> {
 }
 
 export const api = {
+  async register(payload: RegisterPayload): Promise<{ user: User }> {
+    const res = await fetch(`${BASE}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<{ user: User }>(res);
+  },
+
   async login(email: string, password: string): Promise<{ user: User }> {
     const res = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',

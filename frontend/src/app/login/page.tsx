@@ -2,6 +2,7 @@
 
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Play, Eye, EyeOff, Mail, Lock, Shield, CheckCircle2 } from "lucide-react";
 import { api } from "@/lib/api";
 
@@ -138,7 +139,12 @@ export default function LoginPage() {
           </div>
 
           <h1 className="text-2xl font-bold text-slate-900 mb-1">Welcome back</h1>
-          <p className="text-sm text-slate-500 mb-8">Sign in to your admin account to continue</p>
+          <p className="text-sm text-slate-500 mb-8">
+            Sign in to your admin account to continue, or{" "}
+            <Link href="/register" className="text-indigo-600 font-medium hover:underline">
+              create an account
+            </Link>
+          </p>
 
           {error && (
             <div role="alert" className="mb-5 px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-start gap-2">
