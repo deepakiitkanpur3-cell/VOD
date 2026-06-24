@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, Mail, Lock } from "lucide-react";
 import {
   IconPlayerPlay,
+  IconRefresh,
   IconBrain,
   IconFlame,
   IconCalculator,
@@ -44,6 +45,86 @@ const TOPIC_TILES = [
   { label: "Computer Networks",    code: "CS471", Icon: IconNetwork,     grad: "linear-gradient(135deg,#312e81,#172554)", accent: "#a5b4fc" },
   { label: "ClickHouse Analytics", code: "DS501", Icon: IconChartLine,   grad: "linear-gradient(135deg,#134e4a,#1e1b4b)", accent: "#6ee7b7" },
 ];
+
+// ── Math CAPTCHA ───────────────────────────────────────────────────────────
+
+interface CaptchaChallenge { question: string; answer: number; }
+
+function generateChallenge(): CaptchaChallenge {
+  const ops = ["+", "-", "×"] as const;
+  const op = ops[Math.floor(Math.random() * ops.length)];
+  let a = Math.floor(Math.random() * 9) + 1;
+  let b = Math.floor(Math.random() * 9) + 1;
+  let answer: number;
+  if (op === "+") { answer = a + b; }
+  else if (op === "-") { if (a < b) [a, b] = [b, a]; answer = a - b; }
+  else { answer = a * b; }
+  return { question: `${a} ${op} ${b}`, answer };
+}
+
+interface CaptchaProps {
+  value: string;
+  onChange: (v: string) => void;
+  onChallengeChange: (expected: number) => void;
+  error?: string;
+}
+
+function MathCaptcha({ value, onChange, onChallengeChange, error }: CaptchaProps) {
+  const [challenge, setChallenge] = useState<CaptchaChallenge>(() => generateChallenge());
+
+  const refresh = useCallback(() => {
+    const next = generateChallenge();
+    setChallenge(next);
+    onChallengeChange(next.answer);
+    onChange("");
+  }, [onChange, onChallengeChange]);
+
+  useEffect(() => { onChallengeChange(challenge.answer); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor="captcha" className="block text-sm font-medium text-slate-700">
+        Verification
+      </label>
+      <div className="flex items-center gap-2">
+        <div
+          className="flex items-center justify-center rounded-xl border border-slate-300 bg-slate-50 select-none shrink-0"
+          style={{ height: 42, minWidth: 116, fontVariantNumeric: "tabular-nums" }}
+        >
+          <span className="text-sm font-semibold text-slate-700 tracking-widest">
+            {challenge.question} = ?
+          </span>
+        </div>
+        <div
+          className={`flex items-center flex-1 gap-2.5 px-3 rounded-xl border transition-all duration-150
+            ${error
+              ? "border-red-400 bg-red-50"
+              : "border-slate-300 bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20"
+            }`}
+          style={{ height: 42 }}
+        >
+          <input
+            id="captcha"
+            type="number"
+            placeholder="Answer"
+            value={value}
+            onChange={e => onChange(e.target.value)}
+            className="flex-1 text-sm bg-transparent outline-none text-slate-900 placeholder:text-slate-400 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+          />
+        </div>
+        <button
+          type="button"
+          aria-label="Refresh captcha"
+          onClick={refresh}
+          className="flex items-center justify-center w-10 h-10 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-500 transition-colors shrink-0"
+        >
+          <IconRefresh size={15} />
+        </button>
+      </div>
+      {error && <p className="text-xs text-red-500">{error}</p>}
+    </div>
+  );
+}
 
 function LeftPanel() {
   return (
@@ -143,6 +224,9 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [attempts, setAttempts] = useState(0);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
+  const [captchaValue, setCaptchaValue] = useState("");
+  const [captchaError, setCaptchaError] = useState("");
+  const captchaExpected = useRef<number>(0);
   const lockTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isLocked = lockedUntil !== null && Date.now() < lockedUntil;
@@ -150,6 +234,7 @@ export default function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    setCaptchaError("");
 
     if (isLocked) {
       const secs = Math.ceil(((lockedUntil ?? 0) - Date.now()) / 1000);
@@ -159,6 +244,17 @@ export default function LoginPage() {
 
     if (!email.trim() || !password) {
       setError("Please enter both email and password.");
+      return;
+    }
+
+    const userAnswer = parseInt(captchaValue.trim(), 10);
+    if (!captchaValue.trim()) {
+      setCaptchaError("Please solve the verification.");
+      return;
+    }
+    if (isNaN(userAnswer) || userAnswer !== captchaExpected.current) {
+      setCaptchaError("Incorrect answer. Please try again.");
+      setCaptchaValue("");
       return;
     }
 
@@ -271,6 +367,13 @@ export default function LoginPage() {
                 </button>
               </div>
             </div>
+
+            <MathCaptcha
+              value={captchaValue}
+              onChange={v => { setCaptchaValue(v); setCaptchaError(""); }}
+              onChallengeChange={v => { captchaExpected.current = v; }}
+              error={captchaError}
+            />
 
             <button
               type="submit"
