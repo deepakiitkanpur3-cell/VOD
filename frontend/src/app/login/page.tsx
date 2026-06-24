@@ -3,18 +3,136 @@
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Play, Eye, EyeOff, Mail, Lock, Shield, CheckCircle2 } from "lucide-react";
+import { Eye, EyeOff, Mail, Lock } from "lucide-react";
+import {
+  IconPlayerPlay,
+  IconBrain,
+  IconFlame,
+  IconCalculator,
+  IconWaveSine,
+  IconAtom,
+  IconCode,
+  IconCpu,
+  IconAdjustments,
+  IconDroplet,
+  IconBolt,
+  IconBinaryTree,
+  IconServer,
+  IconDatabase,
+  IconNetwork,
+  IconChartLine,
+} from "@tabler/icons-react";
 import { api } from "@/lib/api";
 
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 60_000;
 
-const FEATURES = [
-  "AES-128 encrypted video delivery",
-  "Multi-quality HLS adaptive streaming",
-  "Full OWASP Top 10 security compliance",
-  "Real-time analytics with ClickHouse",
+const TOPIC_TILES = [
+  { label: "Machine Learning",     code: "CS581", Icon: IconBrain,       grad: "linear-gradient(135deg,#1e3a5f,#1e1b4b)", accent: "#93c5fd" },
+  { label: "Thermodynamics",       code: "ME301", Icon: IconFlame,       grad: "linear-gradient(135deg,#3b1f1f,#1e1b4b)", accent: "#fca5a5" },
+  { label: "Linear Algebra",       code: "MA201", Icon: IconCalculator,  grad: "linear-gradient(135deg,#312e81,#1e1b4b)", accent: "#a5b4fc" },
+  { label: "DSP Fundamentals",     code: "EC401", Icon: IconWaveSine,    grad: "linear-gradient(135deg,#134e4a,#1e1b4b)", accent: "#6ee7b7" },
+  { label: "Organic Chemistry",    code: "CH201", Icon: IconAtom,        grad: "linear-gradient(135deg,#1e3a5f,#172554)", accent: "#bfdbfe" },
+  { label: "Algorithms",           code: "CS301", Icon: IconCode,        grad: "linear-gradient(135deg,#2d1b69,#1e1b4b)", accent: "#c4b5fd" },
+  { label: "VLSI Design",          code: "EC501", Icon: IconCpu,         grad: "linear-gradient(135deg,#0f2744,#1e1b4b)", accent: "#818cf8" },
+  { label: "Control Systems",      code: "EE401", Icon: IconAdjustments, grad: "linear-gradient(135deg,#1a1e4a,#0f2744)", accent: "#c7d2fe" },
+  { label: "Fluid Mechanics",      code: "ME401", Icon: IconDroplet,     grad: "linear-gradient(135deg,#0c4a6e,#1e1b4b)", accent: "#7dd3fc" },
+  { label: "Electromagnetics",     code: "EC301", Icon: IconBolt,        grad: "linear-gradient(135deg,#1e3a5f,#172554)", accent: "#fde68a" },
+  { label: "Data Structures",      code: "CS201", Icon: IconBinaryTree,  grad: "linear-gradient(135deg,#052e16,#1e1b4b)", accent: "#86efac" },
+  { label: "Operating Systems",    code: "CS401", Icon: IconServer,      grad: "linear-gradient(135deg,#1c1917,#1e1b4b)", accent: "#d4d4d8" },
+  { label: "Database Systems",     code: "CS461", Icon: IconDatabase,    grad: "linear-gradient(135deg,#1e3a5f,#0f172a)", accent: "#93c5fd" },
+  { label: "Computer Networks",    code: "CS471", Icon: IconNetwork,     grad: "linear-gradient(135deg,#312e81,#172554)", accent: "#a5b4fc" },
+  { label: "ClickHouse Analytics", code: "DS501", Icon: IconChartLine,   grad: "linear-gradient(135deg,#134e4a,#1e1b4b)", accent: "#6ee7b7" },
 ];
+
+function LeftPanel() {
+  return (
+    <div
+      className="hidden lg:flex flex-col relative overflow-hidden shrink-0"
+      style={{ background: "#1e1b4b", width: "52%" }}
+    >
+      {/* Grid texture */}
+      <div className="absolute inset-0 pointer-events-none" style={{ opacity: 0.2 }}>
+        <svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+              <path d="M 28 0 L 0 0 0 28" fill="none" stroke="white" strokeWidth="0.5" />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid)" />
+        </svg>
+      </div>
+
+      <div className="relative z-10 flex flex-col h-full p-8 gap-6">
+        {/* Brand */}
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+            style={{ background: "rgba(255,255,255,0.15)" }}
+          >
+            <IconPlayerPlay size={17} color="white" fill="white" />
+          </div>
+          <div>
+            <p className="font-bold text-white text-sm leading-tight">VOD Platform</p>
+            <p className="text-xs leading-tight" style={{ color: "rgba(255,255,255,0.5)" }}>
+              IIT Kanpur
+            </p>
+          </div>
+        </div>
+
+        {/* Tagline */}
+        <div className="shrink-0">
+          <p style={{ fontSize: 20, fontWeight: 600, color: "white", lineHeight: 1.25 }}>
+            Stream smarter.
+          </p>
+          <p style={{ fontSize: 20, fontWeight: 600, color: "#a5b4fc", lineHeight: 1.25 }}>
+            Own the stack.
+          </p>
+        </div>
+
+        {/* Topic tile grid */}
+        <div className="flex-1 min-h-0 grid grid-cols-3 gap-2">
+          {TOPIC_TILES.map(({ label, code, Icon, grad, accent }) => (
+            <div
+              key={code}
+              className="relative rounded-xl overflow-hidden cursor-pointer group"
+              style={{ background: grad, border: "0.5px solid rgba(255,255,255,0.08)" }}
+            >
+              {/* Large faded subject icon */}
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <Icon size={48} style={{ color: accent, opacity: 0.13 }} />
+              </div>
+
+              {/* Centered play button */}
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div
+                  className="w-7 h-7 rounded-full flex items-center justify-center transition-all duration-200 opacity-50 group-hover:opacity-100 group-hover:scale-110"
+                  style={{ background: "rgba(255,255,255,0.18)", backdropFilter: "blur(4px)" }}
+                >
+                  <IconPlayerPlay size={11} color="white" fill="white" />
+                </div>
+              </div>
+
+              {/* Label + code */}
+              <div
+                className="absolute bottom-0 left-0 right-0 px-2 pb-1.5"
+                style={{ background: "linear-gradient(to top, rgba(0,0,0,0.55), transparent)" }}
+              >
+                <p
+                  className="truncate font-semibold leading-tight"
+                  style={{ fontSize: 8, color: "white" }}
+                >
+                  {label}
+                </p>
+                <p style={{ fontSize: 7, color: accent, opacity: 0.85 }}>{code}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -71,66 +189,19 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex">
-      {/* ── Left hero panel ── */}
-      <div className="hidden lg:flex flex-col w-[52%] bg-gradient-to-br from-indigo-600 via-indigo-700 to-indigo-900 p-12 relative overflow-hidden">
-        {/* Background decoration */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none">
-          <div className="absolute -top-24 -right-24 w-96 h-96 bg-white/5 rounded-full" />
-          <div className="absolute -bottom-32 -left-20 w-80 h-80 bg-white/5 rounded-full" />
-          <div className="absolute top-1/2 right-12 w-48 h-48 bg-indigo-500/30 rounded-full blur-2xl" />
-        </div>
-
-        {/* Logo */}
-        <div className="relative flex items-center gap-3 mb-auto">
-          <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
-            <Play className="w-5 h-5 text-white fill-white" />
-          </div>
-          <div>
-            <p className="font-bold text-white text-lg leading-tight">VOD Platform</p>
-            <p className="text-indigo-300 text-xs leading-tight">IIT Kanpur</p>
-          </div>
-        </div>
-
-        {/* Hero copy */}
-        <div className="relative my-auto">
-          <h2 className="text-4xl font-bold text-white leading-tight mb-4">
-            Stream knowledge.<br />Everywhere.
-          </h2>
-          <p className="text-indigo-200 text-base mb-10 leading-relaxed max-w-sm">
-            In-house video delivery built for IIT Kanpur — secure, fast, and fully campus-owned.
-          </p>
-
-          <div className="space-y-3.5">
-            {FEATURES.map((f, i) => (
-              <div
-                key={f}
-                className="flex items-center gap-3 animate-fade-up"
-                style={{ animationDelay: `${i * 80}ms` }}
-              >
-                <CheckCircle2 className="w-4 h-4 text-indigo-300 shrink-0" />
-                <span className="text-indigo-100 text-sm">{f}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Bottom badge */}
-        <div className="relative mt-auto">
-          <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-sm rounded-full px-4 py-2 text-xs text-indigo-200 border border-white/10">
-            <span className="w-2 h-2 bg-emerald-400 rounded-full animate-pulse" />
-            IIT Kanpur Learning Management System
-          </div>
-        </div>
-      </div>
+    <div className="h-screen overflow-hidden flex">
+      <LeftPanel />
 
       {/* ── Right form panel ── */}
       <div className="flex-1 flex items-center justify-center px-8 py-12 bg-white">
         <div className="w-full max-w-sm animate-fade-up">
           {/* Mobile logo */}
           <div className="lg:hidden flex items-center gap-2.5 mb-10">
-            <div className="w-9 h-9 bg-indigo-600 rounded-xl flex items-center justify-center shadow-sm">
-              <Play className="w-4 h-4 text-white fill-white" />
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+              style={{ background: "#4f46e5" }}
+            >
+              <IconPlayerPlay size={16} color="white" fill="white" />
             </div>
             <div>
               <p className="font-bold text-slate-900 text-base leading-tight">VOD Platform</p>
@@ -140,10 +211,7 @@ export default function LoginPage() {
 
           <h1 className="text-2xl font-bold text-slate-900 mb-1">Welcome back</h1>
           <p className="text-sm text-slate-500 mb-8">
-            Sign in to your admin account to continue, or{" "}
-            <Link href="/register" className="text-indigo-600 font-medium hover:underline">
-              create an account
-            </Link>
+            Sign in to your admin account to continue.
           </p>
 
           {error && (
@@ -220,10 +288,18 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-8 flex items-center justify-center gap-1.5 text-xs text-slate-400">
-            <Shield className="w-3.5 h-3.5" />
-            <span>Secured with OWASP-compliant authentication</span>
+          <div className="mt-4 flex items-center gap-3">
+            <div className="flex-1 h-px bg-slate-200" />
+            <span className="text-xs text-slate-400">or</span>
+            <div className="flex-1 h-px bg-slate-200" />
           </div>
+
+          <Link
+            href="/register"
+            className="mt-4 w-full py-2.5 border border-slate-300 hover:border-indigo-400 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2"
+          >
+            Create an account
+          </Link>
         </div>
       </div>
     </div>
