@@ -36,6 +36,27 @@ export interface TeamUser {
   created_at: string;
 }
 
+export interface WatchTimeDay {
+  day: string;
+  minutes: number;
+  views: number;
+}
+
+export interface TopVideo {
+  id: string;
+  title: string;
+  course: string;
+  department: string;
+  totalMinutes: number;
+  viewCount: number;
+}
+
+export interface WatchTimeAnalytics {
+  weeklyWatchTime: WatchTimeDay[];
+  topVideos: TopVideo[];
+  mostWatchedToday: TopVideo | null;
+}
+
 export interface Analytics {
   summary: {
     totalVideos: number;
@@ -56,6 +77,10 @@ async function handleResponse<T>(res: Response): Promise<T> {
     throw new Error(body.error ?? `Request failed (${res.status})`);
   }
   return res.json();
+}
+
+function serverHeaders(token: string): HeadersInit {
+  return { Cookie: `vod_token=${token}` };
 }
 
 export const api = {
@@ -84,9 +109,6 @@ export const api = {
       method: 'POST',
       credentials: 'include',
     }).catch(() => {});
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('vod_user');
-    }
   },
 
   async me(): Promise<User> {
@@ -110,13 +132,22 @@ export const api = {
     return handleResponse<Video>(res);
   },
 
-  async getVideos(): Promise<Video[]> {
-    const res = await fetch(`${BASE}/api/videos`, { credentials: 'include' });
+  // token is passed for server-side calls; browser calls rely on credentials: 'include'
+  async getVideos(token?: string): Promise<Video[]> {
+    const res = await fetch(`${BASE}/api/videos`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+      cache: 'no-store',
+    });
     return handleResponse<Video[]>(res);
   },
 
-  async getVideo(id: string): Promise<Video> {
-    const res = await fetch(`${BASE}/api/videos/${id}`, { credentials: 'include' });
+  async getVideo(id: string, token?: string): Promise<Video> {
+    const res = await fetch(`${BASE}/api/videos/${id}`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+      cache: 'no-store',
+    });
     return handleResponse<Video>(res);
   },
 
@@ -125,8 +156,26 @@ export const api = {
     return handleResponse<Analytics>(res);
   },
 
-  async getUsers(): Promise<TeamUser[]> {
-    const res = await fetch(`${BASE}/api/users`, { credentials: 'include' });
+  async getWatchTimeAnalytics(token?: string): Promise<WatchTimeAnalytics> {
+    const res = await fetch(`${BASE}/api/analytics/watch-time`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+      next: { revalidate: 60 },
+    });
+    return handleResponse<WatchTimeAnalytics>(res);
+  },
+
+  async getVideoWatchTime(videoId: string): Promise<{ weeklyWatchTime: WatchTimeDay[] }> {
+    const res = await fetch(`${BASE}/api/analytics/watch-time/${videoId}`, { credentials: 'include' });
+    return handleResponse<{ weeklyWatchTime: WatchTimeDay[] }>(res);
+  },
+
+  async getUsers(token?: string): Promise<TeamUser[]> {
+    const res = await fetch(`${BASE}/api/users`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+      cache: 'no-store',
+    });
     return handleResponse<TeamUser[]>(res);
   },
 

@@ -1,11 +1,15 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import TeamPage from "../page";
 import { api } from "@/lib/api";
-
-const mockReplace = jest.fn();
+import { cookies } from "next/headers";
 
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn(), replace: mockReplace, back: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  redirect: (url: string) => { throw new Error(url); },
+}));
+
+jest.mock("next/headers", () => ({
+  cookies: jest.fn(),
 }));
 
 jest.mock("@/lib/api", () => ({
@@ -22,26 +26,28 @@ const mockUsers = [
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.spyOn(Storage.prototype, "getItem").mockReturnValue(
-    JSON.stringify({ id: "u1", email: "admin@iitk.ac.in", role: "admin" })
-  );
+  (cookies as jest.Mock).mockResolvedValue({
+    get: (name: string) =>
+      name === "vod_token" ? { name: "vod_token", value: "fake-token" } : undefined,
+  });
   (api.getUsers as jest.Mock).mockResolvedValue(mockUsers);
 });
 
-afterEach(() => {
-  jest.restoreAllMocks();
-});
+async function renderPage() {
+  const jsx = await TeamPage();
+  return render(jsx as React.ReactElement);
+}
 
 describe("TeamPage", () => {
   it("renders the Team heading", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /team/i })).toBeInTheDocument()
     );
   });
 
   it("renders user emails after loading", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByText("admin@iitk.ac.in")).toBeInTheDocument();
       expect(screen.getByText("staff@iitk.ac.in")).toBeInTheDocument();
@@ -49,50 +55,47 @@ describe("TeamPage", () => {
   });
 
   it("shows Admin badge for admin users", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByText("Admin")).toBeInTheDocument();
     });
   });
 
   it("shows Operator badge for operator users", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByText("Operator")).toBeInTheDocument();
     });
   });
 
   it("shows member count in subtitle", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByText(/2 members/i)).toBeInTheDocument();
     });
   });
 
-  it("redirects to /login when vod_user is absent", async () => {
-    jest.spyOn(Storage.prototype, "getItem").mockReturnValue(null);
-    render(<TeamPage />);
-    await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith("/login");
-    });
+  it("redirects to /login when no token is present", async () => {
+    (cookies as jest.Mock).mockResolvedValue({ get: () => undefined });
+    await expect(TeamPage()).rejects.toThrow("/login");
   });
 
   it("shows Add Member button", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /add member/i })).toBeInTheDocument();
     });
   });
 
   it("opens the modal when Add Member is clicked", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /add member/i }));
     expect(screen.getByRole("heading", { name: /add team member/i })).toBeInTheDocument();
   });
 
   it("closes modal when X button is clicked", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
@@ -105,7 +108,7 @@ describe("TeamPage", () => {
     const newUser = { id: "u3", email: "new@iitk.ac.in", role: "admin", created_at: "2026-06-23T12:00:00Z" };
     (api.createUser as jest.Mock).mockResolvedValue(newUser);
 
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /add member/i }));
 
@@ -126,7 +129,7 @@ describe("TeamPage", () => {
   it("shows error from api.createUser", async () => {
     (api.createUser as jest.Mock).mockRejectedValue(new Error("Email already registered"));
 
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /add member/i }));
 
@@ -140,7 +143,7 @@ describe("TeamPage", () => {
   });
 
   it("shows local validation error when password is too short", async () => {
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => screen.getByRole("button", { name: /add member/i }));
     fireEvent.click(screen.getByRole("button", { name: /add member/i }));
 
@@ -156,7 +159,7 @@ describe("TeamPage", () => {
 
   it("shows empty state when there are no users", async () => {
     (api.getUsers as jest.Mock).mockResolvedValue([]);
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByText(/no team members yet/i)).toBeInTheDocument();
     });
@@ -164,7 +167,7 @@ describe("TeamPage", () => {
 
   it("shows error message when api.getUsers fails", async () => {
     (api.getUsers as jest.Mock).mockRejectedValue(new Error("Server error"));
-    render(<TeamPage />);
+    await renderPage();
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("Server error");
     });

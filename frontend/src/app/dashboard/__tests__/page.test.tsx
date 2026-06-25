@@ -1,11 +1,15 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import DashboardPage from "../page";
 import { api } from "@/lib/api";
-
-const mockReplace = jest.fn();
+import { cookies } from "next/headers";
 
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn(), replace: mockReplace, back: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  redirect: (url: string) => { throw new Error(url); },
+}));
+
+jest.mock("next/headers", () => ({
+  cookies: jest.fn(),
 }));
 
 jest.mock("@/lib/api", () => ({
@@ -32,48 +36,52 @@ const mockVideos = [
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.spyOn(Storage.prototype, "getItem").mockReturnValue("fake-token");
+  (cookies as jest.Mock).mockResolvedValue({
+    get: (name: string) =>
+      name === "vod_token" ? { name: "vod_token", value: "fake-token" } : undefined,
+  });
   (api.getVideos as jest.Mock).mockResolvedValue(mockVideos);
 });
 
-afterEach(() => {
-  jest.restoreAllMocks();
-});
+async function renderPage() {
+  const jsx = await DashboardPage();
+  return render(jsx as React.ReactElement);
+}
 
 describe("DashboardPage", () => {
-  it("renders the Video Library heading", () => {
-    render(<DashboardPage />);
+  it("renders the Video Library heading", async () => {
+    await renderPage();
     expect(
       screen.getByRole("heading", { name: /video library/i })
     ).toBeInTheDocument();
   });
 
-  it("renders the Upload Video button that points to /upload/details", () => {
-    render(<DashboardPage />);
+  it("renders the Upload Video button that points to /upload/details", async () => {
+    await renderPage();
     const link = screen.getByRole("link", { name: /upload video/i });
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute("href", "/upload/details");
   });
 
-  it("renders all three stat card labels", () => {
-    render(<DashboardPage />);
+  it("renders all three stat card labels", async () => {
+    await renderPage();
     expect(screen.getByText("Total Videos")).toBeInTheDocument();
-    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getAllByText("Ready").length).toBeGreaterThan(0);
     expect(screen.getByText("Storage Used")).toBeInTheDocument();
   });
 
   it("renders the video grid with course and status visible after loading", async () => {
-    render(<DashboardPage />);
+    await renderPage();
     await waitFor(() =>
       expect(screen.getByText("Introduction to Algorithms")).toBeInTheDocument()
     );
     expect(screen.getByText("CS101")).toBeInTheDocument();
-    // "Ready" appears in the stat card label and the filter chip
+    // "Ready" appears in the stat card label and the video status badge
     expect(screen.getAllByText(/^ready$/i).length).toBeGreaterThan(0);
   });
 
   it("renders video rows returned by the API", async () => {
-    render(<DashboardPage />);
+    await renderPage();
     await waitFor(() =>
       expect(
         screen.getByText("Introduction to Algorithms")
@@ -83,16 +91,13 @@ describe("DashboardPage", () => {
   });
 
   it("redirects to /login when no token is present", async () => {
-    jest.spyOn(Storage.prototype, "getItem").mockReturnValue(null);
-    render(<DashboardPage />);
-    await waitFor(() =>
-      expect(mockReplace).toHaveBeenCalledWith("/login")
-    );
+    (cookies as jest.Mock).mockResolvedValue({ get: () => undefined });
+    await expect(DashboardPage()).rejects.toThrow("/login");
   });
 
   it("shows empty state when no videos exist", async () => {
     (api.getVideos as jest.Mock).mockResolvedValue([]);
-    render(<DashboardPage />);
+    await renderPage();
     await waitFor(() =>
       expect(screen.getByText(/no videos yet/i)).toBeInTheDocument()
     );
@@ -102,9 +107,9 @@ describe("DashboardPage", () => {
     (api.getVideos as jest.Mock).mockRejectedValue(
       new Error("Network error")
     );
-    render(<DashboardPage />);
+    await renderPage();
     await waitFor(() =>
-      expect(screen.getByText(/network error/i)).toBeInTheDocument()
+      expect(screen.getByRole("alert")).toHaveTextContent(/network error/i)
     );
   });
 });

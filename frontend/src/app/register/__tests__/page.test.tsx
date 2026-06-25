@@ -214,7 +214,7 @@ describe('RegisterPage stepper (3 steps)', () => {
         }),
       ),
     );
-    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/dashboard'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/login'));
   });
 
   it('shows server error below the form when api.register fails', async () => {

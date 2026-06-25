@@ -10,7 +10,10 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@/lib/api", () => ({
-  api: { logout: jest.fn() },
+  api: {
+    logout: jest.fn(),
+    me: jest.fn().mockResolvedValue({ email: "admin@iitk.ac.in" }),
+  },
 }));
 
 describe("Sidebar", () => {

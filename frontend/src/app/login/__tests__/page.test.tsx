@@ -23,6 +23,21 @@ beforeEach(() => {
   (api.login as jest.Mock).mockRejectedValue(new Error("Invalid email or password"));
 });
 
+// Reads the rendered CAPTCHA equation and types the correct answer into the input.
+// captchaValue persists across failed login attempts (challenge is not auto-refreshed),
+// so calling this once before the first submission is sufficient for multi-attempt tests.
+async function solveCaptcha(user: ReturnType<typeof import("@testing-library/user-event").default.setup>) {
+  const el = document.querySelector(".tracking-widest");
+  const text = el?.textContent?.trim() ?? "";
+  const m = text.match(/^(\d+)\s*([+\-×])\s*(\d+)/);
+  if (!m) throw new Error(`Cannot parse CAPTCHA challenge: "${text}"`);
+  const [, a, op, b] = m;
+  const ans = op === "+" ? +a + +b : op === "-" ? +a - +b : +a * +b;
+  const input = screen.getByLabelText(/verification/i);
+  await user.clear(input);
+  await user.type(input, String(ans));
+}
+
 describe("LoginPage", () => {
   it("renders email input, password input, and sign-in button", () => {
     render(<LoginPage />);
@@ -78,6 +93,7 @@ describe("LoginPage", () => {
     render(<LoginPage />);
     await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
     await user.type(screen.getByLabelText(/^password/i), "password123");
+    await solveCaptcha(user);
 
     const btn = screen.getByRole("button", { name: /sign in/i });
     await user.click(btn);
@@ -91,6 +107,9 @@ describe("LoginPage", () => {
     // Fill inputs once — values persist across submissions
     await user.type(screen.getByLabelText(/email address/i), "admin@iitk.ac.in");
     await user.type(screen.getByLabelText(/^password/i), "wrongpassword");
+    // Solve CAPTCHA once — challenge is not auto-refreshed on failed login,
+    // so the same answer stays valid for all 5 attempts.
+    await solveCaptcha(user);
 
     for (let i = 0; i < 5; i++) {
       // Wait for button to be clickable (not loading)

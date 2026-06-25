@@ -20,16 +20,12 @@ export default function Sidebar() {
   const [initials, setInitials] = useState("A");
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("vod_user");
-      if (raw) {
-        const user = JSON.parse(raw) as { email: string };
-        setUserEmail(user.email);
-        setInitials(user.email[0].toUpperCase());
-      }
-    } catch {
-      // keep defaults
-    }
+    api.me().then((user) => {
+      setUserEmail(user.email);
+      setInitials(user.email[0].toUpperCase());
+    }).catch(() => {
+      // keep defaults if me() fails
+    });
   }, []);
 
   async function handleLogout() {
