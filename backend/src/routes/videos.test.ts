@@ -276,4 +276,157 @@ describe('/api/videos routes', () => {
     });
     expect(res.statusCode).toBe(401);
   });
+
+  // ─── POST /api/videos — XSS (FIX 3) ─────────────────────────────────────
+
+  it('returns 400 when title contains HTML characters', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/videos',
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: {
+        title: '<script>alert(1)</script>',
+        course: 'CS101',
+        department: 'CSE',
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 400 when department contains HTML characters', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/videos',
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: {
+        title: 'Safe Title',
+        course: 'CS101',
+        department: '<b>CSE</b>',
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  // ─── PATCH /api/videos/:id (FIX 6) ───────────────────────────────────────
+
+  it('owner can update title — returns the updated record', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-1' }] } as never);
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...VIDEO_STUB, title: 'Updated Title' }] } as never);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Updated Title' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ title: 'Updated Title' });
+  });
+
+  it('returns 404 when patching a non-existent video', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Updated Title' },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
+  });
+
+  it('returns 403 when a different user tries to patch', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'other-user' }] } as never);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Updated Title' },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'Forbidden' });
+  });
+
+  it('returns 400 when PATCH title contains HTML characters', async () => {
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: '<script>alert(1)</script>' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 400 for an invalid UUID on PATCH', async () => {
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/videos/not-a-uuid',
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Updated' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 401 for PATCH without a token', async () => {
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      payload: { title: 'Updated' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  // ─── GET /api/videos/:id/status (FIX 7) ─────────────────────────────────
+
+  it('returns id, status, and updatedAt for an existing video', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ id: VALID_UUID, status: 'pending', updatedAt: '2026-01-01T00:00:00Z' }],
+    } as never);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/videos/${VALID_UUID}/status`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body).toMatchObject({ id: VALID_UUID, status: 'pending' });
+    expect(body).toHaveProperty('updatedAt');
+  });
+
+  it('returns 404 for an unknown video id on /status', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/videos/${OTHER_UUID}/status`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
+  });
+
+  it('returns 400 for an invalid UUID on /status', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/videos/bad-id/status',
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 401 for unauthenticated /status request', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/videos/${VALID_UUID}/status`,
+    });
+    expect(res.statusCode).toBe(401);
+  });
 });

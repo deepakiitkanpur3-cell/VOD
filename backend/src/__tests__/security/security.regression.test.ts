@@ -224,12 +224,7 @@ describe('Security Regression Suite', () => {
   // No UUID format guard exists in the route. No global error handler exists in app.ts.
 
   it('given an invalid UUID path parameter, when fetching a video, then it returns 400 with no Postgres internals in the body', async () => {
-    // Arrange — simulate the Postgres type error the real DB would throw
-    const pgError = Object.assign(
-      new Error('invalid input syntax for type uuid: "not-a-uuid"'),
-      { code: '22P02', severity: 'ERROR' }
-    );
-    mockQuery.mockRejectedValueOnce(pgError);
+    // UUID guard in the route handler rejects before any DB query — no DB mock needed
 
     // Act
     const res = await app.inject({
@@ -239,7 +234,6 @@ describe('Security Regression Suite', () => {
     });
 
     // Assert
-    // FAILS: current code returns 500 with code:"22P02" and pg message in body
     expect(res.statusCode).toBe(400);
     const body = res.payload.toLowerCase();
     expect(body).not.toContain('postgres');
@@ -251,32 +245,25 @@ describe('Security Regression Suite', () => {
   // Confirmed: <img src=x onerror=alert(1)> stored as-is and returned by GET /api/videos.
   // Combined with OWASP-06 (JWT in localStorage), a single stored XSS exfiltrates all tokens.
 
-  it('given a video title containing a <script> tag, when creating a video, then the value passed to the DB contains no HTML tags', async () => {
+  it('given a video title containing a <script> tag, when creating a video, then the request is rejected before reaching the DB', async () => {
     // Arrange
     const xssTitle = '<script>alert("xss")</script>Intro to Algorithms';
-    mockQuery.mockResolvedValueOnce({
-      rows: [{
-        id: 'v1', title: xssTitle, course: 'CS101',
-        department: 'Computer Science', status: 'pending',
-      }],
-    });
+    // No DB mock needed — schema validation rejects the request before any query runs
 
     // Act
-    await app.inject({
+    const res = await app.inject({
       method: 'POST',
       url: '/api/videos',
       headers: { authorization: `Bearer ${authToken}` },
       payload: { title: xssTitle, course: 'CS101', department: 'Computer Science' },
     });
 
-    // Assert — inspect what was sent to the INSERT query, not what the mock returned
-    const insertCall = mockQuery.mock.calls.find(
-      ([sql]: [string]) => sql.includes('INSERT INTO videos')
+    // Assert — schema pattern rejects HTML chars; no INSERT reaches the DB
+    expect(res.statusCode).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO videos'),
+      expect.anything()
     );
-    expect(insertCall).toBeDefined();
-    const titleArg = insertCall![1][0] as string; // title is $1
-    // FAILS: current code passes raw request body — titleArg still contains '<script>...'
-    expect(titleArg).not.toMatch(/<[^>]+>/);
   });
 
   // ─── OWASP-06 ─────────────────────────────────────────────────────────────

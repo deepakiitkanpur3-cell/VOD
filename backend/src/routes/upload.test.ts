@@ -57,10 +57,16 @@ const mockUnlink = unlink as jest.Mock;
 
 const ORIGINAL_MAX_SIZE = config.maxFileSizeBytes;
 
-const VIDEO_PENDING = { id: 'vid-1', status: 'pending' };
+// Valid UUID used for upload routes (FIX 2: invalid UUIDs now return 400)
+const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
+
+// ftypisom — valid mp4 magic bytes recognized by hasValidMagicBytes (FIX 4)
+const MP4_MAGIC = Buffer.from([0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D]);
+
+const VIDEO_PENDING = { id: VALID_UUID, status: 'pending' };
 
 const VIDEO_UPLOADED = {
-  id: 'vid-1',
+  id: VALID_UUID,
   title: 'Lecture',
   course: 'CS101',
   department: 'CS',
@@ -93,6 +99,11 @@ describe('POST /api/videos/:id/upload', () => {
     return form;
   }
 
+  // Form with valid mp4 magic bytes prepended — passes FIX 4 validation
+  function makeVideoForm(filename: string, extra = Buffer.alloc(0)) {
+    return makeForm(Buffer.concat([MP4_MAGIC, extra]), filename, 'video/mp4');
+  }
+
   beforeAll(async () => {
     app = await buildApp({ logger: false });
     authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
@@ -106,17 +117,36 @@ describe('POST /api/videos/:id/upload', () => {
     config.maxFileSizeBytes = ORIGINAL_MAX_SIZE;
   });
 
-  // ─── Auth & validation ───────────────────────────────────────────────────
+  // Suppress unused import warning — bcrypt mock must be imported to be hoisted
+  void (mockBcryptCompare as unknown);
+
+  // ─── Auth & UUID validation ──────────────────────────────────────────────
 
   it('returns 401 without a token', async () => {
     const form = makeForm('data', 'test.mp4', 'video/mp4');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: form.getHeaders(),
       payload: form.getBuffer(),
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  it('returns 400 for an invalid UUID in the upload URL', async () => {
+    const form = makeForm('data', 'test.mp4', 'video/mp4');
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/videos/not-a-uuid/upload',
+      headers: {
+        ...form.getHeaders(),
+        authorization: `Bearer ${authToken}`,
+      },
+      payload: form.getBuffer(),
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'Invalid video ID' });
   });
 
   it('returns 404 when the video record does not exist', async () => {
@@ -125,7 +155,7 @@ describe('POST /api/videos/:id/upload', () => {
     const form = makeForm('data', 'test.mp4', 'video/mp4');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/nonexistent/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -139,13 +169,13 @@ describe('POST /api/videos/:id/upload', () => {
 
   it('returns 409 when the video file has already been uploaded', async () => {
     mockQuery.mockResolvedValueOnce({
-      rows: [{ id: 'vid-1', status: 'ready' }],
+      rows: [{ id: VALID_UUID, status: 'ready' }],
     } as never);
 
     const form = makeForm('data', 'test.mp4', 'video/mp4');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -165,7 +195,7 @@ describe('POST /api/videos/:id/upload', () => {
     const form = makeForm('data', 'malware.exe', 'application/octet-stream');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -177,20 +207,37 @@ describe('POST /api/videos/:id/upload', () => {
     expect(res.json().error).toMatch(/not allowed/i);
   });
 
+  // ─── Magic byte validation (FIX 4) ──────────────────────────────────────
+
+  it('returns 415 when file content does not match the declared MIME type', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [VIDEO_PENDING] } as never);
+
+    // Declared as video/mp4 but content is a shell script (no mp4 magic bytes)
+    const form = makeForm(Buffer.from('#!/bin/sh\nrm -rf /'), 'evil.mp4', 'video/mp4');
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/upload`,
+      headers: {
+        ...form.getHeaders(),
+        authorization: `Bearer ${authToken}`,
+      },
+      payload: form.getBuffer(),
+    });
+
+    expect(res.statusCode).toBe(415);
+    expect(res.json()).toMatchObject({ error: expect.stringMatching(/unsupported file type/i) });
+  });
+
   // ─── Happy path ──────────────────────────────────────────────────────────
 
   it('returns 200 and the updated video on a successful upload', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_PENDING] } as never);
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_UPLOADED] } as never);
 
-    const form = makeForm(
-      Buffer.from('fake video bytes'),
-      'lecture.mp4',
-      'video/mp4'
-    );
+    const form = makeVideoForm('lecture.mp4', Buffer.from('fake video bytes'));
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -202,14 +249,14 @@ describe('POST /api/videos/:id/upload', () => {
     expect(res.json()).toMatchObject({ status: 'ready' });
   });
 
-  it('stores the original filename in the DB UPDATE call', async () => {
+  it('stores the sanitized original filename in the DB UPDATE call', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_PENDING] } as never);
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_UPLOADED] } as never);
 
-    const form = makeForm(Buffer.from('data'), 'my-lecture.mp4', 'video/mp4');
+    const form = makeVideoForm('my-lecture.mp4');
     await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -229,10 +276,10 @@ describe('POST /api/videos/:id/upload', () => {
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_PENDING] } as never);
     mockPipeline.mockRejectedValueOnce(new Error('Disk full'));
 
-    const form = makeForm(Buffer.from('data'), 'test.mp4', 'video/mp4');
+    const form = makeVideoForm('test.mp4');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -249,10 +296,10 @@ describe('POST /api/videos/:id/upload', () => {
     mockPipeline.mockRejectedValueOnce(new Error('Disk full'));
     mockUnlink.mockRejectedValueOnce(new Error('Cannot delete'));
 
-    const form = makeForm(Buffer.from('data'), 'test.mp4', 'video/mp4');
+    const form = makeVideoForm('test.mp4');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -273,10 +320,10 @@ describe('POST /api/videos/:id/upload', () => {
     );
     config.maxFileSizeBytes = 512;
 
-    const form = makeForm(Buffer.from('data'), 'test.mp4', 'video/mp4');
+    const form = makeVideoForm('test.mp4', Buffer.alloc(100));
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -300,10 +347,10 @@ describe('POST /api/videos/:id/upload', () => {
     config.maxFileSizeBytes = 512;
     mockUnlink.mockRejectedValueOnce(new Error('Cannot delete'));
 
-    const form = makeForm(Buffer.from('data'), 'test.mp4', 'video/mp4');
+    const form = makeVideoForm('test.mp4', Buffer.alloc(100));
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -322,7 +369,7 @@ describe('POST /api/videos/:id/upload', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
@@ -338,10 +385,10 @@ describe('POST /api/videos/:id/upload', () => {
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_PENDING] } as never);
     mockQuery.mockResolvedValueOnce({ rows: [VIDEO_UPLOADED] } as never);
 
-    const form = makeForm(Buffer.from('data'), 'noextension', 'video/mp4');
+    const form = makeVideoForm('noextension');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/videos/vid-1/upload',
+      url: `/api/videos/${VALID_UUID}/upload`,
       headers: {
         ...form.getHeaders(),
         authorization: `Bearer ${authToken}`,
