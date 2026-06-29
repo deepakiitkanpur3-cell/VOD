@@ -1,11 +1,50 @@
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { db } from '../db/client';
+import { redis } from '../lib/redis';
 
 // Pre-computed at startup so unknown-email path runs the same KDF cost as known-email path.
 // Prevents timing-based email enumeration (OWASP-01).
 const DUMMY_HASH = bcrypt.hashSync(randomBytes(32).toString('hex'), 12);
+
+const ACCESS_TTL_SEC  = 15 * 60;           // 15 minutes
+const REFRESH_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
+
+function cookieOpts(maxAge: number) {
+  return {
+    httpOnly: true  as const,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict' as const,
+    path:    '/',
+    maxAge,
+  };
+}
+
+async function issueTokenPair(
+  app: FastifyInstance,
+  user: { id: string; email: string; role: string }
+) {
+  const accessToken = app.jwt.sign(
+    { sub: user.id, email: user.email, role: user.role },
+    { expiresIn: '15m' }
+  );
+
+  const tokenId     = randomUUID();
+  const refreshToken = app.jwt.sign(
+    { sub: user.id, tokenId },
+    { expiresIn: '7d' }
+  );
+
+  await redis.set(
+    `refresh:${user.id}:${tokenId}`,
+    JSON.stringify({ userId: user.id, issuedAt: Date.now() }),
+    'EX',
+    REFRESH_TTL_SEC
+  );
+
+  return { accessToken, refreshToken };
+}
 
 export async function authRoutes(app: FastifyInstance) {
   // POST /api/auth/register
@@ -59,19 +98,11 @@ export async function authRoutes(app: FastifyInstance) {
       );
 
       const user = rows[0];
-      const token = app.jwt.sign(
-        { sub: user.id, email: user.email, role: user.role },
-        { expiresIn: '8h' }
-      );
+      const { accessToken, refreshToken } = await issueTokenPair(app, user);
 
       return reply
-        .setCookie('vod_token', token, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === 'production',
-          sameSite: 'strict',
-          path: '/',
-          maxAge: 8 * 60 * 60,
-        })
+        .setCookie('vod_token',   accessToken,  cookieOpts(ACCESS_TTL_SEC))
+        .setCookie('vod_refresh', refreshToken, cookieOpts(REFRESH_TTL_SEC))
         .status(201)
         .send({ user: { id: user.id, email: user.email, role: user.role } });
     }
@@ -82,7 +113,18 @@ export async function authRoutes(app: FastifyInstance) {
     '/login',
     {
       config: {
-        rateLimit: { max: 5, timeWindow: '15 minutes' },
+        rateLimit: {
+          max: 5,
+          timeWindow: '15 minutes',
+          keyGenerator: (request) => request.ip,
+          errorResponseBuilder: (_request, context) => {
+            const err = new Error(
+              `Too many login attempts. Try again in ${Math.ceil((context as { ttl: number }).ttl / 1000)} seconds.`
+            ) as Error & { statusCode: number };
+            err.statusCode = 429;
+            return err;
+          },
+        },
       },
       schema: {
         body: {
@@ -108,22 +150,28 @@ export async function authRoutes(app: FastifyInstance) {
       const valid = await bcrypt.compare(password, hash);
 
       if (!user || !valid) {
+        request.log.warn({
+          event: 'login_failed',
+          email: email.toLowerCase().trim(),
+          ip: request.ip,
+          userAgent: request.headers['user-agent'],
+          reason: 'invalid_credentials',
+        }, 'Failed login attempt');
         return reply.status(401).send({ error: 'Invalid email or password' });
       }
 
-      const token = app.jwt.sign(
-        { sub: user.id, email: user.email, role: user.role },
-        { expiresIn: '8h' }
-      );
+      request.log.info({
+        event: 'login_success',
+        userId: user.id,
+        ip: request.ip,
+        userAgent: request.headers['user-agent'],
+      }, 'Successful login');
+
+      const { accessToken, refreshToken } = await issueTokenPair(app, user);
 
       return reply
-        .setCookie('vod_token', token, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === 'production',
-          sameSite: 'strict',
-          path: '/',
-          maxAge: 8 * 60 * 60,
-        })
+        .setCookie('vod_token',   accessToken,  cookieOpts(ACCESS_TTL_SEC))
+        .setCookie('vod_refresh', refreshToken, cookieOpts(REFRESH_TTL_SEC))
         .send({ user: { id: user.id, email: user.email, role: user.role } });
     }
   );
@@ -138,10 +186,86 @@ export async function authRoutes(app: FastifyInstance) {
     return reply.send(rows[0]);
   });
 
-  // POST /api/auth/logout
-  app.post('/logout', async (_request, reply) => {
+  // POST /api/auth/refresh
+  app.post('/refresh', async (request, reply) => {
+    const refreshCookie = request.cookies.vod_refresh;
+    if (!refreshCookie) {
+      return reply.status(401).send({ error: 'No refresh token' });
+    }
+
+    let payload: { sub: string; tokenId: string };
+    try {
+      payload = app.jwt.verify<{ sub: string; tokenId: string }>(refreshCookie);
+    } catch {
+      return reply.status(401).send({ error: 'Invalid refresh token' });
+    }
+
+    const { sub: userId, tokenId } = payload;
+    const redisKey = `refresh:${userId}:${tokenId}`;
+
+    const stored = await redis.get(redisKey);
+    if (!stored) {
+      // Token missing from Redis — either already used or revoked.
+      // Treat as a possible replay attack: revoke ALL refresh tokens for this user.
+      const allKeys = await redis.keys(`refresh:${userId}:*`);
+      if (allKeys.length > 0) {
+        await redis.del(...allKeys);
+      }
+      request.log.warn({
+        event: 'refresh_token_replay',
+        userId,
+        ip: request.ip,
+      }, 'Possible refresh token replay — all tokens revoked');
+      return reply.status(401).send({ error: 'Refresh token expired or already used' });
+    }
+
+    // Single-use: delete the consumed token before issuing a new pair
+    await redis.del(redisKey);
+
+    const { rows } = await db.query(
+      'SELECT id, email, role FROM users WHERE id = $1',
+      [userId]
+    );
+    if (rows.length === 0) {
+      return reply.status(401).send({ error: 'User not found' });
+    }
+
+    const user = rows[0];
+    const { accessToken, refreshToken } = await issueTokenPair(app, user);
+
+    request.log.info({
+      event: 'token_refreshed',
+      userId,
+      ip: request.ip,
+    }, 'Tokens rotated');
+
     return reply
-      .clearCookie('vod_token', { path: '/' })
+      .setCookie('vod_token',   accessToken,  cookieOpts(ACCESS_TTL_SEC))
+      .setCookie('vod_refresh', refreshToken, cookieOpts(REFRESH_TTL_SEC))
+      .send({ ok: true });
+  });
+
+  // POST /api/auth/logout
+  app.post('/logout', async (request, reply) => {
+    try {
+      const refreshCookie = request.cookies.vod_refresh;
+      if (refreshCookie) {
+        const decoded = app.jwt.decode<{ sub: string; tokenId: string }>(refreshCookie);
+        if (decoded?.sub && decoded?.tokenId) {
+          await redis.del(`refresh:${decoded.sub}:${decoded.tokenId}`);
+        }
+        request.log.info({
+          event: 'logout',
+          userId: decoded?.sub,
+          ip: request.ip,
+        }, 'User logged out');
+      }
+    } catch {
+      // best-effort: always clear cookies regardless
+    }
+    return reply
+      .clearCookie('vod_token',   { path: '/' })
+      .clearCookie('vod_refresh', { path: '/' })
       .send({ ok: true });
   });
 }

@@ -1,19 +1,17 @@
 import { FastifyInstance } from 'fastify';
 import { db } from '../db/client';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function analyticsRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
 
-  // GET /api/analytics — dashboard aggregates from the videos table
+  // GET /api/analytics — existing library aggregates
   app.get('/', async (_req, reply) => {
     const [summary, byStatus, byDepartment, uploadsByDay] = await Promise.all([
       db.query<{
-        total: string;
-        ready: string;
-        transcoding: string;
-        pending: string;
-        storage_bytes: string;
-        dept_count: string;
+        total: string; ready: string; transcoding: string;
+        pending: string; storage_bytes: string; dept_count: string;
       }>(`
         SELECT
           COUNT(*)                                               AS total,
@@ -21,61 +19,168 @@ export async function analyticsRoutes(app: FastifyInstance) {
           COUNT(*) FILTER (WHERE status = 'transcoding')        AS transcoding,
           COUNT(*) FILTER (WHERE status = 'pending')            AS pending,
           COALESCE(SUM(file_size_bytes), 0)                     AS storage_bytes,
-          COUNT(DISTINCT department)                             AS dept_count
+          COUNT(DISTINCT department)                            AS dept_count
         FROM videos
       `),
-
       db.query<{ status: string; count: string }>(`
-        SELECT status, COUNT(*) AS count
-        FROM videos
-        GROUP BY status
-        ORDER BY count DESC
+        SELECT status, COUNT(*) AS count FROM videos GROUP BY status ORDER BY count DESC
       `),
-
       db.query<{ department: string; count: string; storage_bytes: string }>(`
-        SELECT
-          department,
-          COUNT(*)                          AS count,
-          COALESCE(SUM(file_size_bytes), 0) AS storage_bytes
-        FROM videos
-        GROUP BY department
-        ORDER BY count DESC
+        SELECT department, COUNT(*) AS count,
+               COALESCE(SUM(file_size_bytes), 0) AS storage_bytes
+        FROM videos GROUP BY department ORDER BY count DESC
       `),
-
       db.query<{ date: string; count: string }>(`
-        SELECT
-          TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
-          COUNT(*) AS count
-        FROM videos
-        WHERE created_at >= NOW() - INTERVAL '30 days'
-        GROUP BY date
-        ORDER BY date
+        SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+               COUNT(*) AS count
+        FROM videos WHERE created_at >= NOW() - INTERVAL '30 days'
+        GROUP BY date ORDER BY date
       `),
     ]);
 
     const s = summary.rows[0];
-
     return reply.send({
       summary: {
-        totalVideos:    Number(s.total),
-        readyCount:     Number(s.ready),
+        totalVideos:      Number(s.total),
+        readyCount:       Number(s.ready),
         transcodingCount: Number(s.transcoding),
-        pendingCount:   Number(s.pending),
-        storageBytes:   Number(s.storage_bytes),
-        departmentCount: Number(s.dept_count),
+        pendingCount:     Number(s.pending),
+        storageBytes:     Number(s.storage_bytes),
+        departmentCount:  Number(s.dept_count),
       },
-      byStatus: byStatus.rows.map((r) => ({
-        status: r.status,
-        count:  Number(r.count),
-      })),
+      byStatus:     byStatus.rows.map((r) => ({ status: r.status, count: Number(r.count) })),
       byDepartment: byDepartment.rows.map((r) => ({
-        department:   r.department,
-        count:        Number(r.count),
-        storageBytes: Number(r.storage_bytes),
+        department: r.department, count: Number(r.count), storageBytes: Number(r.storage_bytes),
       })),
-      uploadsByDay: uploadsByDay.rows.map((r) => ({
-        date:  r.date,
-        count: Number(r.count),
+      uploadsByDay: uploadsByDay.rows.map((r) => ({ date: r.date, count: Number(r.count) })),
+    });
+  });
+
+  // GET /api/analytics/watch-time — weekly watch time + top 5 + most watched today
+  app.get('/watch-time', async (_req, reply) => {
+    const [weekly, topVideos, todayTop] = await Promise.all([
+      // Last 7 days filled with 0s for missing days
+      db.query<{ day: string; date: string; minutes: string; views: string }>(`
+        WITH days AS (
+          SELECT generate_series(
+            DATE_TRUNC('day', NOW() - INTERVAL '6 days'),
+            DATE_TRUNC('day', NOW()),
+            INTERVAL '1 day'
+          )::DATE AS date
+        ),
+        agg AS (
+          SELECT DATE_TRUNC('day', viewed_at)::DATE AS date,
+                 FLOOR(SUM(watch_duration_sec) / 60.0) AS minutes,
+                 COUNT(*) AS views
+          FROM video_views
+          WHERE viewed_at >= NOW() - INTERVAL '7 days'
+          GROUP BY 1
+        )
+        SELECT TO_CHAR(d.date, 'Dy') AS day,
+               d.date::TEXT,
+               COALESCE(a.minutes, 0) AS minutes,
+               COALESCE(a.views,   0) AS views
+        FROM days d LEFT JOIN agg a ON a.date = d.date
+        ORDER BY d.date
+      `),
+
+      // Top 5 by total watch minutes (last 7 days)
+      db.query<{
+        id: string; title: string; course: string; department: string;
+        total_minutes: string; view_count: string;
+      }>(`
+        SELECT v.id, v.title, v.course, v.department,
+               FLOOR(COALESCE(SUM(vv.watch_duration_sec), 0) / 60.0) AS total_minutes,
+               COUNT(vv.id) AS view_count
+        FROM videos v
+        LEFT JOIN video_views vv ON vv.video_id = v.id
+          AND vv.viewed_at >= NOW() - INTERVAL '7 days'
+        GROUP BY v.id, v.title, v.course, v.department
+        ORDER BY total_minutes DESC
+        LIMIT 5
+      `),
+
+      // Most watched today (by view count)
+      db.query<{
+        id: string; title: string; course: string; department: string;
+        total_minutes: string; view_count: string;
+      }>(`
+        SELECT v.id, v.title, v.course, v.department,
+               FLOOR(COALESCE(SUM(vv.watch_duration_sec), 0) / 60.0) AS total_minutes,
+               COUNT(vv.id) AS view_count
+        FROM videos v
+        LEFT JOIN video_views vv ON vv.video_id = v.id
+          AND vv.viewed_at >= DATE_TRUNC('day', NOW())
+        GROUP BY v.id, v.title, v.course, v.department
+        ORDER BY view_count DESC
+        LIMIT 1
+      `),
+    ]);
+
+    return reply.send({
+      weeklyWatchTime: weekly.rows.map((r) => ({
+        day:     r.day,
+        minutes: Number(r.minutes),
+        views:   Number(r.views),
+      })),
+      topVideos: topVideos.rows.map((r) => ({
+        id:           r.id,
+        title:        r.title,
+        course:       r.course,
+        department:   r.department,
+        totalMinutes: Number(r.total_minutes),
+        viewCount:    Number(r.view_count),
+      })),
+      mostWatchedToday: todayTop.rows[0]
+        ? {
+            id:           todayTop.rows[0].id,
+            title:        todayTop.rows[0].title,
+            course:       todayTop.rows[0].course,
+            department:   todayTop.rows[0].department,
+            totalMinutes: Number(todayTop.rows[0].total_minutes),
+            viewCount:    Number(todayTop.rows[0].view_count),
+          }
+        : null,
+    });
+  });
+
+  // GET /api/analytics/watch-time/:videoId — per-video weekly breakdown
+  app.get<{ Params: { videoId: string } }>('/watch-time/:videoId', async (req, reply) => {
+    const { videoId } = req.params;
+
+    if (!UUID_RE.test(videoId)) {
+      return reply.status(400).send({ error: 'Invalid video ID' });
+    }
+
+    const result = await db.query<{ day: string; minutes: string; views: string }>(`
+      WITH days AS (
+        SELECT generate_series(
+          DATE_TRUNC('day', NOW() - INTERVAL '6 days'),
+          DATE_TRUNC('day', NOW()),
+          INTERVAL '1 day'
+        )::DATE AS date
+      ),
+      agg AS (
+        SELECT DATE_TRUNC('day', viewed_at)::DATE AS date,
+               FLOOR(SUM(watch_duration_sec) / 60.0) AS minutes,
+               COUNT(*) AS views
+        FROM video_views
+        WHERE video_id = $1
+          AND viewed_at >= NOW() - INTERVAL '7 days'
+        GROUP BY 1
+      )
+      SELECT TO_CHAR(d.date, 'Dy') AS day,
+             COALESCE(a.minutes, 0) AS minutes,
+             COALESCE(a.views,   0) AS views
+      FROM days d LEFT JOIN agg a ON a.date = d.date
+      ORDER BY d.date
+    `, [videoId]);
+
+    return reply.send({
+      weeklyWatchTime: result.rows.map((r) => ({
+        day:     r.day,
+        minutes: Number(r.minutes),
+        views:   Number(r.views),
       })),
     });
   });

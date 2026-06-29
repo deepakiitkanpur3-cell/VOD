@@ -4,6 +4,15 @@ jest.mock('./db/client', () => ({
   db: { query: jest.fn() },
 }));
 
+jest.mock('./lib/redis', () => ({
+  redis: {
+    set:  jest.fn().mockResolvedValue('OK'),
+    get:  jest.fn().mockResolvedValue(null),
+    del:  jest.fn().mockResolvedValue(1),
+    keys: jest.fn().mockResolvedValue([]),
+  },
+}));
+
 describe('GET /health', () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
 

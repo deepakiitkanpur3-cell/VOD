@@ -1,6 +1,7 @@
 import { buildApp } from '../app';
 import { db } from '../db/client';
 import bcrypt from 'bcryptjs';
+import { redis } from '../lib/redis';
 
 jest.mock('../db/client', () => ({
   db: { query: jest.fn() },
@@ -15,9 +16,22 @@ jest.mock('bcryptjs', () => ({
   },
 }));
 
+jest.mock('../lib/redis', () => ({
+  redis: {
+    set:  jest.fn(),
+    get:  jest.fn(),
+    del:  jest.fn(),
+    keys: jest.fn(),
+  },
+}));
+
 const mockQuery   = db.query as jest.Mock;
 const mockCompare = (bcrypt as unknown as { compare: jest.Mock }).compare;
 const mockHash    = (bcrypt as unknown as { hash: jest.Mock }).hash;
+const mockRedisSet  = redis.set  as jest.Mock;
+const mockRedisGet  = redis.get  as jest.Mock;
+const mockRedisDel  = redis.del  as jest.Mock;
+const mockRedisKeys = redis.keys as jest.Mock;
 
 describe('/api/auth routes', () => {
   // Fresh app per test so the per-route rate-limit store never accumulates across tests.
@@ -26,6 +40,12 @@ describe('/api/auth routes', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    // Safe defaults after reset so redis calls in production paths don't throw
+    mockRedisSet.mockResolvedValue('OK');
+    mockRedisGet.mockResolvedValue(null);
+    mockRedisDel.mockResolvedValue(1);
+    mockRedisKeys.mockResolvedValue([]);
+
     app = await buildApp({ logger: false });
     authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
   });
@@ -34,7 +54,7 @@ describe('/api/auth routes', () => {
 
   // ─── POST /api/auth/login ─────────────────────────────────────────────────
 
-  it('returns 200 and sets httpOnly cookie on valid credentials', async () => {
+  it('returns 200 and sets both httpOnly cookies on valid credentials', async () => {
     mockQuery.mockResolvedValueOnce({
       rows: [
         {
@@ -57,8 +77,11 @@ describe('/api/auth routes', () => {
     const body = res.json();
     expect(body).not.toHaveProperty('token');
     expect(body.user).toMatchObject({ email: 'admin@iitk.ac.in', role: 'admin' });
-    const setCookie = res.headers['set-cookie'];
-    expect(setCookie).toBeDefined();
+    const cookies = res.headers['set-cookie'] as string[];
+    expect(cookies.some(c => c.startsWith('vod_token='))).toBe(true);
+    expect(cookies.some(c => c.startsWith('vod_refresh='))).toBe(true);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockRedisSet.mock.calls[0][0]).toMatch(/^refresh:user-1:/);
   });
 
   it('returns 401 when password is wrong', async () => {
@@ -82,6 +105,7 @@ describe('/api/auth routes', () => {
 
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: 'Invalid email or password' });
+    expect(mockRedisSet).not.toHaveBeenCalled();
   });
 
   it('returns 401 when user does not exist', async () => {
@@ -96,6 +120,7 @@ describe('/api/auth routes', () => {
 
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: 'Invalid email or password' });
+    expect(mockRedisSet).not.toHaveBeenCalled();
   });
 
   it('returns 400 when email is missing', async () => {
@@ -198,7 +223,7 @@ describe('/api/auth routes', () => {
 
   // ─── POST /api/auth/register ──────────────────────────────────────────────
 
-  it('register: returns 201 and sets httpOnly cookie on valid data', async () => {
+  it('register: returns 201 and sets both httpOnly cookies on valid data', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [] } as never); // no duplicate
     mockQuery.mockResolvedValueOnce({
       rows: [{ id: 'user-new', email: 'new@org.com', username: 'newuser', org_name: 'My Org', role: 'admin' }],
@@ -221,8 +246,10 @@ describe('/api/auth routes', () => {
     const body = res.json();
     expect(body.user).toMatchObject({ email: 'new@org.com', role: 'admin' });
     expect(body).not.toHaveProperty('token');
-    const setCookie = res.headers['set-cookie'];
-    expect(setCookie).toBeDefined();
+    const cookies = res.headers['set-cookie'] as string[];
+    expect(cookies.some(c => c.startsWith('vod_token='))).toBe(true);
+    expect(cookies.some(c => c.startsWith('vod_refresh='))).toBe(true);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
   });
 
   it('register: returns 409 when email or username already exists', async () => {
@@ -316,5 +343,131 @@ describe('/api/auth routes', () => {
     });
 
     expect(res.statusCode).toBe(201);
+  });
+
+  // ─── POST /api/auth/refresh ──────────────────────────────────────────────
+
+  it('refresh: returns 401 when vod_refresh cookie is absent', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'No refresh token' });
+  });
+
+  it('refresh: returns 401 when the refresh token has an invalid signature', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: { cookie: 'vod_refresh=invalid.token.here' },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'Invalid refresh token' });
+  });
+
+  it('refresh: returns 401 when the token is not found in Redis (already used)', async () => {
+    const tokenId = 'test-token-id-abc';
+    const refreshToken = app.jwt.sign({ sub: 'user-1', tokenId }, { expiresIn: '7d' });
+    // redis.get returns null (default) → replay attack path
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: { cookie: `vod_refresh=${refreshToken}` },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'Refresh token expired or already used' });
+    expect(mockRedisKeys).toHaveBeenCalledWith('refresh:user-1:*');
+  });
+
+  it('refresh: rotates both cookies and returns 200 on valid token', async () => {
+    const tokenId = 'valid-token-id-xyz';
+    const refreshToken = app.jwt.sign({ sub: 'user-1', tokenId }, { expiresIn: '7d' });
+
+    // Redis returns stored entry for this token
+    mockRedisGet.mockResolvedValueOnce(
+      JSON.stringify({ userId: 'user-1', issuedAt: Date.now() })
+    );
+    // DB returns user data for fresh claims
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ id: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' }],
+    } as never);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: { cookie: `vod_refresh=${refreshToken}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true });
+
+    const cookies = res.headers['set-cookie'] as string[];
+    expect(cookies.some(c => c.startsWith('vod_token='))).toBe(true);
+    expect(cookies.some(c => c.startsWith('vod_refresh='))).toBe(true);
+
+    // Old key was deleted
+    expect(mockRedisDel).toHaveBeenCalledWith(`refresh:user-1:${tokenId}`);
+    // New key was stored
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockRedisSet.mock.calls[0][0]).toMatch(/^refresh:user-1:/);
+    expect(mockRedisSet.mock.calls[0][0]).not.toContain(tokenId); // new UUID, not the old one
+  });
+
+  it('refresh: returns 401 when the user no longer exists in the DB', async () => {
+    const tokenId = 'another-token-id';
+    const refreshToken = app.jwt.sign({ sub: 'deleted-user', tokenId }, { expiresIn: '7d' });
+
+    mockRedisGet.mockResolvedValueOnce(
+      JSON.stringify({ userId: 'deleted-user', issuedAt: Date.now() })
+    );
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never); // user deleted from DB
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: { cookie: `vod_refresh=${refreshToken}` },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'User not found' });
+  });
+
+  // ─── POST /api/auth/logout ──────────────────────────────────────────────
+
+  it('logout: clears both vod_token and vod_refresh cookies', async () => {
+    const tokenId = 'logout-token-id';
+    const refreshToken = app.jwt.sign({ sub: 'user-1', tokenId }, { expiresIn: '7d' });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie: `vod_token=sometoken; vod_refresh=${refreshToken}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true });
+
+    const cookies = res.headers['set-cookie'] as string[];
+    // clearCookie sets an empty value followed immediately by ; (Expires in the past)
+    expect(cookies.some(c => /^vod_token=;/.test(c))).toBe(true);
+    expect(cookies.some(c => /^vod_refresh=;/.test(c))).toBe(true);
+
+    // Redis key for the refresh token should be deleted
+    expect(mockRedisDel).toHaveBeenCalledWith(`refresh:user-1:${tokenId}`);
+  });
+
+  it('logout: succeeds even when no refresh cookie is present', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true });
   });
 });

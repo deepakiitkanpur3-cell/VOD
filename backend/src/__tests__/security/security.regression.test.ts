@@ -19,6 +19,15 @@ jest.mock('../../db/client', () => ({
   db: { query: jest.fn() },
 }));
 
+jest.mock('../../lib/redis', () => ({
+  redis: {
+    set:  jest.fn().mockResolvedValue('OK'),
+    get:  jest.fn().mockResolvedValue(null),
+    del:  jest.fn().mockResolvedValue(1),
+    keys: jest.fn().mockResolvedValue([]),
+  },
+}));
+
 const mockQuery = db.query as jest.Mock;
 
 // bcrypt is NOT mocked at module level — timing tests need the real KDF.

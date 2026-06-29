@@ -13,6 +13,15 @@
 
 import { buildApp } from '../../app';
 import { db } from '../../db/client';
+
+jest.mock('../../lib/redis', () => ({
+  redis: {
+    set:  jest.fn().mockResolvedValue('OK'),
+    get:  jest.fn().mockResolvedValue(null),
+    del:  jest.fn().mockResolvedValue(1),
+    keys: jest.fn().mockResolvedValue([]),
+  },
+}));
 import bcrypt from 'bcryptjs';
 
 jest.mock('../../db/client', () => ({
