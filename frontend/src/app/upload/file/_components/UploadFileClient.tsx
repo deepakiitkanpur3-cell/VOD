@@ -1,18 +1,45 @@
 'use client';
 
-import { useState, useRef, useEffect, DragEvent, ChangeEvent } from 'react';
+import { useState, useRef, useEffect, useCallback, DragEvent, ChangeEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Upload, FileVideo, CheckCircle2, X, ChevronLeft,
-  HardDrive, Sparkles, ArrowRight,
+  HardDrive, ArrowRight, WifiOff, RotateCcw,
 } from 'lucide-react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 
-type Stage = 'idle' | 'selected' | 'uploading' | 'done' | 'error';
+// ── Pure utilities (exported for unit tests) ──────────────────────────────────
 
-const ALLOWED_MIME_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-matroska', 'video/webm']);
+export const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
+const MAX_RETRIES       = 3;
+const BACKOFF_BASE_MS   = 1_000;
+const INTERVAL_MS       = 5_000;
+const MAX_POLLS         = 60;
+
+export function countChunks(fileSize: number): number {
+  return Math.ceil(fileSize / CHUNK_SIZE);
+}
+
+/** Returns the lowest chunk index NOT present in receivedChunks. Returns totalChunks if all received. */
+export function findFirstMissingChunk(receivedChunks: number[], totalChunks: number): number {
+  const received = new Set(receivedChunks);
+  for (let i = 0; i < totalChunks; i++) {
+    if (!received.has(i)) return i;
+  }
+  return totalChunks;
+}
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+type Stage = 'idle' | 'selected' | 'uploading' | 'paused' | 'resuming' | 'processing' | 'ready' | 'error';
+
+const ALLOWED_MIME_TYPES  = new Set(['video/mp4', 'video/quicktime', 'video/x-matroska', 'video/webm']);
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 * 1024;
+
+interface PendingVideo { id: string; title: string; course: string; department: string; language: string; }
+interface ActiveUpload { uploadId: string; videoId: string; totalChunks: number; fileName: string; }
+interface ResumeInfo   { uploadId: string; startChunk: number; totalChunks: number; }
 
 function validateFile(f: File): string | null {
   if (!ALLOWED_MIME_TYPES.has(f.type)) return `File type "${f.type || 'unknown'}" is not allowed. Use MP4, MOV, MKV, or WebM.`;
@@ -26,7 +53,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
-interface PendingVideo { id: string; title: string; course: string; department: string; language: string; }
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// ── Stepper ───────────────────────────────────────────────────────────────────
 
 function Stepper() {
   return (
@@ -44,31 +75,190 @@ function Stepper() {
   );
 }
 
+// ── Component ─────────────────────────────────────────────────────────────────
+
 export default function UploadFileClient() {
-  const router = useRouter();
+  const router   = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const [pending, setPending] = useState<PendingVideo | null>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [stage, setStage] = useState<Stage>('idle');
-  const [progress, setProgress] = useState(0);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  // ── Refs (survive re-renders, safe to read in event handlers) ─────────────
+  const isMountedRef       = useRef(true);
+  const abortRef           = useRef(false);
+  const uploadIdRef        = useRef<string | null>(null);
+  const pausedAtChunkRef   = useRef(0);
+  const stageRef           = useRef<Stage>('idle');       // mirrors stage for event handlers
+  const resumeCallbackRef  = useRef<(() => void) | null>(null);
+  const elapsedTimerRef    = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // ── State ──────────────────────────────────────────────────────────────────
+  const [pending, setPending]               = useState<PendingVideo | null>(null);
+  const [file, setFile]                     = useState<File | null>(null);
+  const [dragging, setDragging]             = useState(false);
+  const [stage, setStage]                   = useState<Stage>('idle');
+  const [progress, setProgress]             = useState(0);
+  const [elapsed, setElapsed]               = useState(0);
+  const [currentChunk, setCurrentChunk]     = useState(0);
+  const [totalChunksState, setTotalChunksState] = useState(0);
+  const [resumeInfo, setResumeInfo]         = useState<ResumeInfo | null>(null);
+  const [fileError, setFileError]           = useState<string | null>(null);
+  const [uploadError, setUploadError]       = useState<string | null>(null);
+
+  // Keeps stageRef in sync with the stage state
+  function updateStage(s: Stage) {
+    stageRef.current = s;
+    setStage(s);
+  }
+
+  // ── Mount: load pending video, check for in-progress upload ───────────────
+  useEffect(() => {
+    // React Strict Mode runs effects twice (cleanup → re-run). The second run
+    // must restore isMountedRef so the upload loop guard doesn't exit early.
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current = true;
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
-    // sessionStorage is used here for upload wizard flow state — not for auth
     const stored = sessionStorage.getItem('vod_pending_video');
     if (!stored) { router.replace('/upload/details'); return; }
-    setPending(JSON.parse(stored));
+    const pendingData = JSON.parse(stored) as PendingVideo;
+    setPending(pendingData);
+
+    const activeRaw = sessionStorage.getItem('vod_active_upload');
+    if (!activeRaw) return;
+
+    const active = JSON.parse(activeRaw) as ActiveUpload;
+
+    // If the saved session belongs to a DIFFERENT video, discard it immediately
+    // and let the user start a clean upload for the current video.
+    if (active.videoId !== pendingData.id) {
+      sessionStorage.removeItem('vod_active_upload');
+      return;
+    }
+
+    // Same video — verify the session is still alive on the server
+    uploadIdRef.current = active.uploadId;
+    setTotalChunksState(active.totalChunks);
+    updateStage('resuming');
+
+    // Safety timeout: if the backend doesn't respond in 5 s, give up and reset
+    const timeoutId = setTimeout(() => {
+      if (!isMountedRef.current) return;
+      sessionStorage.removeItem('vod_active_upload');
+      updateStage('idle');
+    }, 5_000);
+
+    api.getUploadStatus(active.videoId, active.uploadId)
+      .then(status => {
+        clearTimeout(timeoutId);
+        if (!isMountedRef.current) return;
+        const startChunk = findFirstMissingChunk(status.receivedChunks, status.totalChunks);
+        setResumeInfo({ uploadId: active.uploadId, startChunk, totalChunks: status.totalChunks });
+        updateStage('idle');
+      })
+      .catch(() => {
+        clearTimeout(timeoutId);
+        if (!isMountedRef.current) return;
+        sessionStorage.removeItem('vod_active_upload');
+        setUploadError('Previous upload session expired. Please start a new upload.');
+        updateStage('idle');
+      });
   }, [router]);
 
+  // ── Online / offline auto-resume ──────────────────────────────────────────
+  useEffect(() => {
+    function handleOnline() {
+      if (stageRef.current === 'paused') {
+        resumeCallbackRef.current?.();
+      }
+    }
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
+
+  // ── Polling (processing stage) ────────────────────────────────────────────
+  async function pollStatus(videoId: string) {
+    elapsedTimerRef.current = setInterval(() => setElapsed(s => s + 1), 1000);
+    try {
+      for (let i = 0; i < MAX_POLLS; i++) {
+        if (!isMountedRef.current) return;
+        try {
+          const { status } = await api.getVideoStatus(videoId);
+          if (!isMountedRef.current) return;
+          if (status === 'ready') { updateStage('ready'); return; }
+          if (status === 'error') { setUploadError('Transcoding failed. Please re-upload.'); updateStage('error'); return; }
+        } catch { /* ignore transient errors */ }
+        await sleep(INTERVAL_MS);
+      }
+      if (isMountedRef.current) { setUploadError('Processing timed out.'); updateStage('error'); }
+    } finally {
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    }
+  }
+
+  // ── Core chunk upload loop ────────────────────────────────────────────────
+  const runChunkUpload = useCallback(async (
+    videoId:     string,
+    fileToUpload: File,
+    uploadId:    string,
+    totalChunks: number,
+    startChunk:  number,
+  ) => {
+    abortRef.current = false;
+    updateStage('uploading');
+
+    for (let i = startChunk; i < totalChunks; i++) {
+      if (abortRef.current || !isMountedRef.current) return;
+
+      const start = i * CHUNK_SIZE;
+      const chunk = fileToUpload.slice(start, Math.min(start + CHUNK_SIZE, fileToUpload.size));
+
+      let retries = 0;
+      let chunkSent = false;
+      while (!chunkSent) {
+        if (abortRef.current || !isMountedRef.current) return;
+        try {
+          const result = await api.uploadChunk(videoId, uploadId, i, chunk, (chunkPct) => {
+            // Live progress within the current chunk so the bar never freezes at 0%
+            setProgress(Math.round(((i + chunkPct / 100) / totalChunks) * 100));
+          });
+          setCurrentChunk(i + 1);
+          // Snap to the exact completed-chunk value (avoids float drift)
+          setProgress(Math.round(((i + 1) / totalChunks) * 100));
+
+          if (result.complete) {
+            sessionStorage.removeItem('vod_active_upload');
+            sessionStorage.removeItem('vod_pending_video');
+            setElapsed(0);
+            updateStage('processing');
+            pollStatus(videoId);
+            return;
+          }
+          chunkSent = true;
+        } catch {
+          retries++;
+          if (retries > MAX_RETRIES) {
+            pausedAtChunkRef.current = i;
+            updateStage('paused');
+            return;
+          }
+          await sleep(Math.min(BACKOFF_BASE_MS * Math.pow(2, retries - 1), 8_000));
+        }
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── File selection ────────────────────────────────────────────────────────
   function pickFile(f: File) {
     const err = validateFile(f);
-    if (err) { setFileError(err); setStage('idle'); return; }
+    if (err) { setFileError(err); updateStage('idle'); return; }
     setFileError(null);
     setFile(f);
-    setStage('selected');
+    updateStage('selected');
   }
 
   function handleDrop(e: DragEvent) {
@@ -86,26 +276,109 @@ export default function UploadFileClient() {
   function clearFile() {
     setFile(null);
     setFileError(null);
-    setStage('idle');
+    updateStage(resumeInfo ? 'idle' : 'idle');
     if (inputRef.current) inputRef.current.value = '';
   }
 
+  // ── Upload start ──────────────────────────────────────────────────────────
   async function handleUpload() {
     if (!file || !pending) return;
-    setStage('uploading');
-    setProgress(0);
     setUploadError(null);
+
+    if (resumeInfo) {
+      // Resume from first missing chunk
+      const { uploadId, startChunk, totalChunks } = resumeInfo;
+      setResumeInfo(null);
+      uploadIdRef.current = uploadId;
+      setTotalChunksState(totalChunks);
+      await runChunkUpload(pending.id, file, uploadId, totalChunks, startChunk);
+      return;
+    }
+
+    // Fresh upload
+    const totalChunks = countChunks(file.size);
+    updateStage('uploading');
+    setProgress(0);
+    setCurrentChunk(0);
+    setTotalChunksState(totalChunks);
+
     try {
-      await api.uploadFile(pending.id, file, setProgress);
-      sessionStorage.removeItem('vod_pending_video');
-      setStage('done');
+      const { uploadId } = await api.initUpload(pending.id, {
+        totalChunks,
+        originalFilename: file.name,
+        mimetype:         file.type,
+        fileSizeBytes:    file.size,
+      });
+
+      uploadIdRef.current = uploadId;
+      sessionStorage.setItem('vod_active_upload', JSON.stringify({
+        uploadId,
+        videoId:     pending.id,
+        totalChunks,
+        fileName:    file.name,
+      } satisfies ActiveUpload));
+
+      await runChunkUpload(pending.id, file, uploadId, totalChunks, 0);
     } catch (err: unknown) {
       setUploadError(err instanceof Error ? err.message : 'Upload failed');
-      setStage('error');
+      updateStage('error');
     }
   }
 
-  if (stage === 'done') {
+  // ── Manual resume ─────────────────────────────────────────────────────────
+  function handleResume() {
+    if (!file || !pending || !uploadIdRef.current) return;
+    resumeCallbackRef.current = null; // called, clear it
+    runChunkUpload(
+      pending.id,
+      file,
+      uploadIdRef.current,
+      totalChunksState,
+      pausedAtChunkRef.current,
+    );
+  }
+
+  // Keep resumeCallbackRef current so the online handler always has fresh closure
+  resumeCallbackRef.current = handleResume;
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Render
+  // ─────────────────────────────────────────────────────────────────────────
+
+  if (stage === 'resuming') {
+    return (
+      <div className="p-8 max-w-2xl animate-fade-up">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="h-1.5 bg-gradient-to-r from-indigo-400 to-indigo-600" />
+          <div className="p-10 flex flex-col items-center text-center">
+            <span className="w-10 h-10 border-4 border-indigo-400 border-t-transparent rounded-full animate-spin mb-6" />
+            <h2 className="text-xl font-bold text-slate-900 mb-2">Checking previous upload…</h2>
+            <p className="text-slate-500 text-sm">Verifying your upload session with the server.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'processing') {
+    return (
+      <div className="p-8 max-w-2xl animate-fade-up">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="h-1.5 bg-gradient-to-r from-amber-400 to-orange-500" />
+          <div className="p-10 flex flex-col items-center text-center">
+            <div className="w-20 h-20 rounded-full bg-amber-50 border-4 border-amber-100 flex items-center justify-center mb-6">
+              <span className="w-9 h-9 border-4 border-amber-400 border-t-transparent rounded-full animate-spin" />
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Processing your video</h2>
+            <p className="text-slate-500 text-sm mb-2"><span className="font-semibold text-slate-700">{pending?.title}</span> is being transcoded.</p>
+            <p className="text-slate-400 text-sm">{elapsed}s elapsed</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'ready') {
     return (
       <div className="p-8 max-w-2xl animate-fade-up">
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -114,11 +387,8 @@ export default function UploadFileClient() {
             <div className="w-20 h-20 rounded-full bg-emerald-50 border-4 border-emerald-100 flex items-center justify-center mb-6">
               <CheckCircle2 className="w-9 h-9 text-emerald-500" />
             </div>
-            <h2 className="text-2xl font-bold text-slate-900 mb-2">Video saved successfully</h2>
-            <p className="text-slate-500 text-sm mb-2"><span className="font-semibold text-slate-700">{pending?.title}</span> has been uploaded.</p>
-            <p className="text-slate-400 text-sm mb-8 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" /> Transcoding will begin shortly
-            </p>
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Your video is ready!</h2>
+            <p className="text-slate-500 text-sm mb-8"><span className="font-semibold text-slate-700">{pending?.title}</span> has been transcoded successfully.</p>
             <div className="flex gap-3">
               <button onClick={() => router.push('/upload/details')} className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl transition shadow-sm flex items-center gap-2">
                 <Upload className="w-4 h-4" /> Upload another
@@ -132,6 +402,9 @@ export default function UploadFileClient() {
       </div>
     );
   }
+
+  const isUploading = stage === 'uploading';
+  const isPaused    = stage === 'paused';
 
   return (
     <div className="p-8 max-w-2xl animate-fade-up">
@@ -158,14 +431,22 @@ export default function UploadFileClient() {
         </div>
       )}
 
+      {/* Resume info banner */}
+      {resumeInfo && stage !== 'uploading' && (
+        <div className="mb-4 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-center gap-3 text-sm text-amber-800">
+          <RotateCcw className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>Previous upload found ({resumeInfo.startChunk}/{resumeInfo.totalChunks} chunks done). Re-select the same file to continue.</span>
+        </div>
+      )}
+
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
         <div
-          onClick={() => stage !== 'uploading' && inputRef.current?.click()}
+          onClick={() => !isUploading && !isPaused && inputRef.current?.click()}
           onDragOver={e => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
           className={`relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed transition-all duration-200 p-12 ${
-            stage === 'uploading' ? 'border-slate-200 bg-slate-50 cursor-default'
+            isUploading || isPaused ? 'border-slate-200 bg-slate-50 cursor-default'
             : dragging ? 'border-indigo-400 bg-indigo-50 scale-[1.01]'
             : stage === 'selected' ? 'border-emerald-400 bg-emerald-50 cursor-pointer'
             : 'border-slate-300 hover:border-indigo-300 hover:bg-indigo-50/40 cursor-pointer'
@@ -185,15 +466,30 @@ export default function UploadFileClient() {
               <div className="flex items-center gap-3 mt-2 text-xs text-slate-400">
                 <span className="flex items-center gap-1"><HardDrive className="w-3 h-3" />{formatBytes(file.size)}</span>
                 <span className="w-1 h-1 rounded-full bg-slate-300" />
-                <span className="text-emerald-600 font-medium">Ready to upload</span>
+                <span className="text-emerald-600 font-medium">{resumeInfo ? 'Ready to resume' : 'Ready to upload'}</span>
               </div>
             </>
-          ) : stage === 'uploading' ? (
+          ) : isUploading ? (
             <>
               <div className="w-14 h-14 rounded-xl bg-indigo-50 flex items-center justify-center mb-4">
                 <Upload className="w-7 h-7 text-indigo-400" />
               </div>
               <p className="text-sm font-semibold text-slate-600">Uploading…</p>
+              {totalChunksState > 0 && (
+                <p className="text-xs text-slate-400 mt-1">
+                  Chunk {Math.min(currentChunk + 1, totalChunksState)} of {totalChunksState}
+                </p>
+              )}
+            </>
+          ) : isPaused ? (
+            <>
+              <div className="w-14 h-14 rounded-xl bg-amber-50 flex items-center justify-center mb-4">
+                <WifiOff className="w-7 h-7 text-amber-400" />
+              </div>
+              <p className="text-sm font-semibold text-slate-700">Upload paused — network error</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Chunk {pausedAtChunkRef.current + 1} of {totalChunksState}
+              </p>
             </>
           ) : (
             <>
@@ -212,7 +508,7 @@ export default function UploadFileClient() {
           )}
         </div>
 
-        {stage === 'uploading' && (
+        {isUploading && (
           <div className="space-y-2">
             <div className="flex justify-between text-xs text-slate-500">
               <span>Uploading to server…</span>
@@ -224,28 +520,51 @@ export default function UploadFileClient() {
           </div>
         )}
 
+        {/* Paused banner with Resume button */}
+        {isPaused && (
+          <div role="alert" className="flex items-center justify-between bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+            <span className="text-sm text-amber-800 flex items-center gap-2">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              Upload paused — network error. Auto-resumes when connection restores.
+            </span>
+            <button
+              onClick={handleResume}
+              className="ml-4 shrink-0 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold rounded-lg transition"
+            >
+              Resume
+            </button>
+          </div>
+        )}
+
         {fileError && (
           <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2">
             <span className="shrink-0">⚠</span> {fileError}
           </p>
         )}
 
-        {(stage === 'error' || uploadError) && (
+        {(stage === 'error' || uploadError) && !isPaused && (
           <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2">
             <span className="shrink-0">⚠</span> {uploadError ?? 'Upload failed. Please try again.'}
           </p>
         )}
 
-        <button
-          onClick={handleUpload} disabled={stage !== 'selected'}
-          className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2"
-        >
-          {stage === 'uploading' ? (
-            <><span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />Uploading…</>
-          ) : (
-            <><Upload className="w-4 h-4" />Upload Video</>
-          )}
-        </button>
+        {isPaused ? (
+          // Resume button is shown in the paused banner above; Upload button is hidden
+          null
+        ) : (
+          <button
+            onClick={handleUpload} disabled={stage !== 'selected'}
+            className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2"
+          >
+            {isUploading ? (
+              <><span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />Uploading…</>
+            ) : resumeInfo && stage === 'selected' ? (
+              <><RotateCcw className="w-4 h-4" />Resume Upload</>
+            ) : (
+              <><Upload className="w-4 h-4" />Upload Video</>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

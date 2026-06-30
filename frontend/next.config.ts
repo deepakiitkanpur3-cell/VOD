@@ -27,8 +27,7 @@ const securityHeaders = [
       "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
-      // Video will be served from MinIO/S3 — add those origins here when known
-      "media-src 'self' blob:",
+      `media-src 'self' blob: ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
       "img-src 'self' data: blob:",
       `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
       "frame-ancestors 'none'",

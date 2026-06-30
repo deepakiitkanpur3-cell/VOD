@@ -7,7 +7,7 @@ import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { config } from './config';
 import { authRoutes } from './routes/auth';
-import { videoRoutes } from './routes/videos';
+import { videoRoutes, streamRoutes } from './routes/videos';
 import { uploadRoutes } from './routes/upload';
 import { analyticsRoutes } from './routes/analytics';
 import { userRoutes } from './routes/users';
@@ -22,6 +22,10 @@ export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) 
   await app.register(cors, {
     origin: config.frontendUrl,
     credentials: true,
+    // Explicit allowedHeaders so the preflight for chunk uploads (which carry
+    // X-Upload-Id and X-Chunk-Index) is accepted — header reflection alone is
+    // not reliable in all @fastify/cors versions.
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Upload-Id', 'X-Chunk-Index'],
   });
 
   // Global rate limit — tighter per-route limits override this as needed
@@ -65,6 +69,7 @@ export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) 
   // Routes
   await app.register(authRoutes,     { prefix: '/api/auth' });
   await app.register(videoRoutes,    { prefix: '/api/videos' });
+  await app.register(streamRoutes,   { prefix: '/api/videos' });
   await app.register(uploadRoutes,   { prefix: '/api/videos' });
   await app.register(analyticsRoutes, { prefix: '/api/analytics' });
   await app.register(userRoutes,      { prefix: '/api/users' });

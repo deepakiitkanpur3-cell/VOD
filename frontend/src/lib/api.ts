@@ -8,6 +8,7 @@ export interface Video {
   description: string;
   language: string;
   status: 'pending' | 'transcoding' | 'ready' | 'error';
+  file_path?: string | null;
   file_size_bytes: number | null;
   original_filename: string | null;
   created_at: string;
@@ -111,8 +112,11 @@ export const api = {
     }).catch(() => {});
   },
 
-  async me(): Promise<User> {
-    const res = await fetch(`${BASE}/api/auth/me`, { credentials: 'include' });
+  async me(token?: string): Promise<User> {
+    const res = await fetch(`${BASE}/api/auth/me`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+    });
     return handleResponse<User>(res);
   },
 
@@ -189,7 +193,94 @@ export const api = {
     return handleResponse<TeamUser>(res);
   },
 
-  // Uses XHR so we get upload progress events
+  async getVideoStatus(id: string): Promise<{ id: string; status: string; updatedAt: string }> {
+    const res = await fetch(`${BASE}/api/videos/${id}/status`, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    return handleResponse<{ id: string; status: string; updatedAt: string }>(res);
+  },
+
+  async initUpload(
+    videoId: string,
+    payload: {
+      totalChunks: number;
+      originalFilename: string;
+      mimetype: string;
+      fileSizeBytes: number;
+    }
+  ): Promise<{ uploadId: string; chunkSizeBytes: number }> {
+    const res = await fetch(`${BASE}/api/videos/${videoId}/upload/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<{ uploadId: string; chunkSizeBytes: number }>(res);
+  },
+
+  // Uses XHR so binary chunks are sent reliably (same as uploadFile) and we get
+  // per-byte upload progress events — fetch can stall on binary Blob bodies with
+  // custom headers in certain browser/CORS combinations.
+  uploadChunk(
+    videoId: string,
+    uploadId: string,
+    chunkIndex: number,
+    chunk: Blob,
+    onProgress?: (pct: number) => void
+  ): Promise<{
+    receivedChunks?: number[];
+    totalChunks?: number;
+    complete?: boolean;
+    videoId?: string;
+    status?: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${BASE}/api/videos/${videoId}/upload/chunk`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Upload-Id', uploadId);
+      xhr.setRequestHeader('X-Chunk-Index', String(chunkIndex));
+
+      if (onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+        };
+      }
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try { resolve(JSON.parse(xhr.responseText)); }
+          catch { reject(new Error('Invalid response from server')); }
+        } else {
+          try {
+            const body = JSON.parse(xhr.responseText);
+            reject(new Error(body?.error ?? `Chunk upload failed (${xhr.status})`));
+          } catch {
+            reject(new Error(`Chunk upload failed (${xhr.status})`));
+          }
+        }
+      };
+
+      xhr.onerror   = () => reject(new Error('Network error during chunk upload'));
+      xhr.ontimeout = () => reject(new Error('Chunk upload timed out'));
+
+      xhr.send(chunk);
+    });
+  },
+
+  async getUploadStatus(
+    videoId: string,
+    uploadId: string
+  ): Promise<{ uploadId: string; receivedChunks: number[]; totalChunks: number; createdAt: string }> {
+    const url = new URL(`${BASE}/api/videos/${videoId}/upload/status`);
+    url.searchParams.set('uploadId', uploadId);
+    const res = await fetch(url.toString(), { credentials: 'include', cache: 'no-store' });
+    return handleResponse<{ uploadId: string; receivedChunks: number[]; totalChunks: number; createdAt: string }>(res);
+  },
+
+  // Uses XHR so we get upload progress events (legacy single-shot upload — kept for reference)
   uploadFile(
     videoId: string,
     file: File,

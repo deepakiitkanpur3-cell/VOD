@@ -1,5 +1,14 @@
 import { FastifyInstance } from 'fastify';
+import { createReadStream, statSync } from 'fs';
+import { extname } from 'path';
 import { db } from '../db/client';
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+};
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NO_HTML = '^[^<>{}\\[\\]]*$';
@@ -177,4 +186,73 @@ export async function videoRoutes(app: FastifyInstance) {
     await db.query('DELETE FROM videos WHERE id = $1', [request.params.id]);
     return reply.status(204).send();
   });
+}
+
+// Separate plugin — no blanket authenticate hook so the <video> element can stream.
+// Auth is enforced manually: cookie OR ?token= query param (needed because browsers
+// don't send SameSite=Strict cookies for cross-origin media sub-resource loads).
+export async function streamRoutes(app: FastifyInstance) {
+  app.get<{ Params: { id: string }; Querystring: { token?: string } }>(
+    '/:id/stream',
+    async (request, reply) => {
+      if (!UUID_RE.test(request.params.id)) {
+        return reply.status(400).send({ error: 'Invalid video ID' });
+      }
+
+      // Verify JWT from cookie or query param
+      let authed = false;
+      try {
+        await request.jwtVerify();
+        authed = true;
+      } catch {
+        const qToken = (request.query as { token?: string }).token;
+        if (qToken) {
+          try {
+            app.jwt.verify(qToken);
+            authed = true;
+          } catch { /* invalid token */ }
+        }
+      }
+      if (!authed) return reply.status(401).send({ error: 'Unauthorized' });
+
+      const { rows } = await db.query(
+        'SELECT file_path, status FROM videos WHERE id = $1',
+        [request.params.id]
+      );
+      if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
+      if (rows[0].status !== 'ready' || !rows[0].file_path) {
+        return reply.status(409).send({ error: 'Video not ready' });
+      }
+
+      const filePath: string = rows[0].file_path;
+      let fileSize: number;
+      try {
+        fileSize = statSync(filePath).size;
+      } catch {
+        return reply.status(404).send({ error: 'Video file not found on disk' });
+      }
+
+      const rangeHeader = request.headers.range;
+      const contentType = MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'video/mp4';
+      // helmet defaults to same-origin; override here so <video> on localhost:3000
+      // can fetch the stream from localhost:4000 (JWT-protected via ?token=)
+      reply.header('Cross-Origin-Resource-Policy', 'cross-origin');
+      reply.header('Accept-Ranges', 'bytes');
+      reply.header('Content-Type', contentType);
+
+      if (rangeHeader) {
+        const [startStr, endStr] = rangeHeader.replace(/bytes=/, '').split('-');
+        const start = parseInt(startStr, 10);
+        const end = endStr ? parseInt(endStr, 10) : Math.min(start + 1024 * 1024 - 1, fileSize - 1);
+        const chunkSize = end - start + 1;
+        reply.status(206);
+        reply.header('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+        reply.header('Content-Length', chunkSize);
+        return reply.send(createReadStream(filePath, { start, end }));
+      }
+
+      reply.header('Content-Length', fileSize);
+      return reply.send(createReadStream(filePath));
+    }
+  );
 }

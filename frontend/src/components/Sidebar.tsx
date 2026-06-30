@@ -2,9 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
 import { LayoutDashboard, Video, BarChart2, Users, Play, LogOut } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, User } from "@/lib/api";
 
 const nav = [
   { href: "/dashboard",      label: "Dashboard",    icon: LayoutDashboard },
@@ -13,20 +12,9 @@ const nav = [
   { href: "/team",           label: "Team",         icon: Users },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ user }: { user: User }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [userEmail, setUserEmail] = useState("admin@iitk.ac.in");
-  const [initials, setInitials] = useState("A");
-
-  useEffect(() => {
-    api.me().then((user) => {
-      setUserEmail(user.email);
-      setInitials(user.email[0].toUpperCase());
-    }).catch(() => {
-      // keep defaults if me() fails
-    });
-  }, []);
 
   async function handleLogout() {
     await api.logout();
@@ -75,10 +63,10 @@ export default function Sidebar() {
       <div className="px-3 py-4 border-t border-slate-100">
         <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-slate-50 transition-colors group">
           <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-xs font-bold text-indigo-700 shrink-0 ring-2 ring-indigo-100">
-            {initials}
+            {user.email[0].toUpperCase()}
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-slate-800 truncate">{userEmail}</p>
+            <p className="text-sm font-semibold text-slate-800 truncate">{user.email}</p>
             <p className="text-xs text-slate-400">Admin</p>
           </div>
           <button
