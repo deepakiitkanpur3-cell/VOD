@@ -229,18 +229,23 @@ shown in `AnalyticsClient.tsx`.
 from migration 002 — to `'seed'`), then flipped the column default to `'live'` so every
 row inserted from here on defaults correctly without relying on the app to always pass
 it explicitly (the app does pass it explicitly too, in `videos.ts`, for clarity).
-Analytics queries (`analytics.ts`) do **not** currently filter by `source` — real and
-seeded rows are still blended into the same aggregates. Filtering to `source='live'`
-(or exposing a breakdown) is a follow-up, not done yet.
+**Closed 2026-07-02:** every `video_views` query in `analytics.ts` (`/watch-time`'s
+weekly/top-5/most-watched-today, and `/watch-time/:videoId`'s weekly + total) now filters
+to `source = 'live'`. Nothing shown in analytics anywhere — the individual video page or
+the aggregate `/analytics` page — is seeded demo data anymore. Verified with a real
+browser interaction: played a video for ~5s, confirmed 0→1 views identically on both the
+video detail page and the aggregate page, then deleted that test row afterward. As of
+this writing `video_views` has 5,634 `seed` rows and 0 `live` rows — the count starts
+from a genuine zero and only moves on real playback.
 
 ```mermaid
 flowchart LR
     videos[(videos table)] --> A1[GET /api/analytics\ncounts, storage, 30-day histogram]
-    video_views[(video_views table\nsource: 'live' | 'seed')] --> A2[GET /api/analytics/watch-time*\nweekly minutes, top 5\n— NOT filtered by source]
+    video_views[(video_views table\nsource: 'live' | 'seed')] --> A2[GET /api/analytics/watch-time*\nweekly minutes, top 5\n— filtered to source='live']
     A1 --> AnalyticsClient
     A2 --> AnalyticsClient[AnalyticsClient.tsx\nrecharts]
 
-    seed[db/seed.ts\nmigration 002] -.source='seed' via migration 003 backfill.-> video_views
+    seed[db/seed.ts\nmigration 002] -.source='seed' via migration 003 backfill\nnever read by analytics queries.-> video_views
     player[VideoPlayerClient.tsx\nPOST /:id/view] -.source='live'.-> video_views
 ```
 
