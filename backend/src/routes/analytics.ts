@@ -57,6 +57,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
   });
 
   // GET /api/analytics/watch-time — weekly watch time + top 5 + most watched today
+  // All queries filter to source = 'live' — real player pings only, never the seeded demo rows.
   app.get('/watch-time', async (_req, reply) => {
     const [weekly, topVideos, todayTop] = await Promise.all([
       // Last 7 days filled with 0s for missing days
@@ -74,6 +75,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
                  COUNT(*) AS views
           FROM video_views
           WHERE viewed_at >= NOW() - INTERVAL '7 days'
+            AND source = 'live'
           GROUP BY 1
         )
         SELECT TO_CHAR(d.date, 'Dy') AS day,
@@ -95,6 +97,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
         FROM videos v
         LEFT JOIN video_views vv ON vv.video_id = v.id
           AND vv.viewed_at >= NOW() - INTERVAL '7 days'
+          AND vv.source = 'live'
         GROUP BY v.id, v.title, v.course, v.department
         ORDER BY total_minutes DESC
         LIMIT 5
@@ -111,6 +114,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
         FROM videos v
         LEFT JOIN video_views vv ON vv.video_id = v.id
           AND vv.viewed_at >= DATE_TRUNC('day', NOW())
+          AND vv.source = 'live'
         GROUP BY v.id, v.title, v.course, v.department
         ORDER BY view_count DESC
         LIMIT 1
@@ -145,6 +149,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
   });
 
   // GET /api/analytics/watch-time/:videoId — per-video weekly breakdown + all-time total
+  // source = 'live' throughout — this is the per-video stats page; it must never show seeded demo data.
   app.get<{ Params: { videoId: string } }>('/watch-time/:videoId', async (req, reply) => {
     const { videoId } = req.params;
 
@@ -168,6 +173,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
           FROM video_views
           WHERE video_id = $1
             AND viewed_at >= NOW() - INTERVAL '7 days'
+            AND source = 'live'
           GROUP BY 1
         )
         SELECT TO_CHAR(d.date, 'Dy') AS day,
@@ -177,7 +183,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
         ORDER BY d.date
       `, [videoId]),
 
-      // All-time count — 'live' only, so seeded demo data doesn't inflate the number shown to users
+      // All-time count, same filter — kept as a separate query since it's not bounded to 7 days
       db.query<{ count: string }>(`
         SELECT COUNT(*) AS count FROM video_views WHERE video_id = $1 AND source = 'live'
       `, [videoId]),
