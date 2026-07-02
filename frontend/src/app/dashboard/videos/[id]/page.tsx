@@ -21,6 +21,11 @@ export default async function VideoDetailPage({ params }: { params: Promise<{ id
     notFound();
   }
 
+  // Best-effort — a failed view-count fetch shouldn't block the player from rendering
+  const totalViews = await api.getVideoWatchTime(id, token.value)
+    .then(r => r.totalViews)
+    .catch(() => 0);
+
   return (
     <div className="p-8 max-w-3xl animate-fade-up">
       <nav className="flex items-center gap-2 text-sm mb-6">
@@ -31,7 +36,7 @@ export default async function VideoDetailPage({ params }: { params: Promise<{ id
         <span className="text-slate-600 font-medium truncate max-w-xs">{video!.title}</span>
       </nav>
 
-      <VideoPlayerClient video={video!} streamToken={token.value} />
+      <VideoPlayerClient video={video!} streamToken={token.value} totalViews={totalViews} />
     </div>
   );
 }

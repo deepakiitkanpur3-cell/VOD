@@ -144,7 +144,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
     });
   });
 
-  // GET /api/analytics/watch-time/:videoId — per-video weekly breakdown
+  // GET /api/analytics/watch-time/:videoId — per-video weekly breakdown + all-time total
   app.get<{ Params: { videoId: string } }>('/watch-time/:videoId', async (req, reply) => {
     const { videoId } = req.params;
 
@@ -152,36 +152,44 @@ export async function analyticsRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
 
-    const result = await db.query<{ day: string; minutes: string; views: string }>(`
-      WITH days AS (
-        SELECT generate_series(
-          DATE_TRUNC('day', NOW() - INTERVAL '6 days'),
-          DATE_TRUNC('day', NOW()),
-          INTERVAL '1 day'
-        )::DATE AS date
-      ),
-      agg AS (
-        SELECT DATE_TRUNC('day', viewed_at)::DATE AS date,
-               FLOOR(SUM(watch_duration_sec) / 60.0) AS minutes,
-               COUNT(*) AS views
-        FROM video_views
-        WHERE video_id = $1
-          AND viewed_at >= NOW() - INTERVAL '7 days'
-        GROUP BY 1
-      )
-      SELECT TO_CHAR(d.date, 'Dy') AS day,
-             COALESCE(a.minutes, 0) AS minutes,
-             COALESCE(a.views,   0) AS views
-      FROM days d LEFT JOIN agg a ON a.date = d.date
-      ORDER BY d.date
-    `, [videoId]);
+    const [weekly, total] = await Promise.all([
+      db.query<{ day: string; minutes: string; views: string }>(`
+        WITH days AS (
+          SELECT generate_series(
+            DATE_TRUNC('day', NOW() - INTERVAL '6 days'),
+            DATE_TRUNC('day', NOW()),
+            INTERVAL '1 day'
+          )::DATE AS date
+        ),
+        agg AS (
+          SELECT DATE_TRUNC('day', viewed_at)::DATE AS date,
+                 FLOOR(SUM(watch_duration_sec) / 60.0) AS minutes,
+                 COUNT(*) AS views
+          FROM video_views
+          WHERE video_id = $1
+            AND viewed_at >= NOW() - INTERVAL '7 days'
+          GROUP BY 1
+        )
+        SELECT TO_CHAR(d.date, 'Dy') AS day,
+               COALESCE(a.minutes, 0) AS minutes,
+               COALESCE(a.views,   0) AS views
+        FROM days d LEFT JOIN agg a ON a.date = d.date
+        ORDER BY d.date
+      `, [videoId]),
+
+      // All-time count — 'live' only, so seeded demo data doesn't inflate the number shown to users
+      db.query<{ count: string }>(`
+        SELECT COUNT(*) AS count FROM video_views WHERE video_id = $1 AND source = 'live'
+      `, [videoId]),
+    ]);
 
     return reply.send({
-      weeklyWatchTime: result.rows.map((r) => ({
+      weeklyWatchTime: weekly.rows.map((r) => ({
         day:     r.day,
         minutes: Number(r.minutes),
         views:   Number(r.views),
       })),
+      totalViews: Number(total.rows[0].count),
     });
   });
 }

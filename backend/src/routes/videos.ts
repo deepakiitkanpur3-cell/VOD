@@ -186,6 +186,40 @@ export async function videoRoutes(app: FastifyInstance) {
     await db.query('DELETE FROM videos WHERE id = $1', [request.params.id]);
     return reply.status(204).send();
   });
+
+  // POST /api/videos/:id/view — records a watch-time ping from the player.
+  // Called periodically + on pause/unmount, not once per full playback, so a
+  // single call is always a short duration; capped generously against abuse.
+  app.post<{ Params: { id: string }; Body: { watchDurationSec: number } }>(
+    '/:id/view',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['watchDurationSec'],
+          additionalProperties: false,
+          properties: {
+            watchDurationSec: { type: 'integer', minimum: 1, maximum: 86400 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!UUID_RE.test(request.params.id)) {
+        return reply.status(400).send({ error: 'Invalid video ID' });
+      }
+
+      const { rows } = await db.query('SELECT id FROM videos WHERE id = $1', [request.params.id]);
+      if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
+
+      await db.query(
+        "INSERT INTO video_views (video_id, watch_duration_sec, source) VALUES ($1, $2, 'live')",
+        [request.params.id, request.body.watchDurationSec]
+      );
+
+      return reply.status(204).send();
+    }
+  );
 }
 
 // Separate plugin — no blanket authenticate hook so the <video> element can stream.

@@ -155,6 +155,33 @@ export const api = {
     return handleResponse<Video>(res);
   },
 
+  async updateVideo(id: string, payload: {
+    title?: string;
+    course?: string;
+    department?: string;
+    description?: string;
+    language?: string;
+  }): Promise<Video> {
+    const res = await fetch(`${BASE}/api/videos/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<Video>(res);
+  },
+
+  async deleteVideo(id: string): Promise<void> {
+    const res = await fetch(`${BASE}/api/videos/${id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+  },
+
   async getAnalytics(): Promise<Analytics> {
     const res = await fetch(`${BASE}/api/analytics`, { credentials: 'include' });
     return handleResponse<Analytics>(res);
@@ -164,14 +191,18 @@ export const api = {
     const res = await fetch(`${BASE}/api/analytics/watch-time`, {
       credentials: 'include',
       headers: token ? serverHeaders(token) : undefined,
-      next: { revalidate: 60 },
+      cache: 'no-store',
     });
     return handleResponse<WatchTimeAnalytics>(res);
   },
 
-  async getVideoWatchTime(videoId: string): Promise<{ weeklyWatchTime: WatchTimeDay[] }> {
-    const res = await fetch(`${BASE}/api/analytics/watch-time/${videoId}`, { credentials: 'include' });
-    return handleResponse<{ weeklyWatchTime: WatchTimeDay[] }>(res);
+  async getVideoWatchTime(videoId: string, token?: string): Promise<{ weeklyWatchTime: WatchTimeDay[]; totalViews: number }> {
+    const res = await fetch(`${BASE}/api/analytics/watch-time/${videoId}`, {
+      credentials: 'include',
+      headers: token ? serverHeaders(token) : undefined,
+      cache: 'no-store',
+    });
+    return handleResponse<{ weeklyWatchTime: WatchTimeDay[]; totalViews: number }>(res);
   },
 
   async getUsers(token?: string): Promise<TeamUser[]> {
@@ -191,6 +222,20 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return handleResponse<TeamUser>(res);
+  },
+
+  // Fire-and-forget watch-time ping. keepalive lets the request survive a page
+  // unload/navigation (same guarantee sendBeacon gives, but keeps credentials +
+  // a JSON content-type, which sendBeacon can't do reliably cross-origin).
+  recordView(videoId: string, watchDurationSec: number): void {
+    if (watchDurationSec < 1) return;
+    fetch(`${BASE}/api/videos/${videoId}/view`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      keepalive: true,
+      body: JSON.stringify({ watchDurationSec: Math.round(watchDurationSec) }),
+    }).catch(() => {});
   },
 
   async getVideoStatus(id: string): Promise<{ id: string; status: string; updatedAt: string }> {

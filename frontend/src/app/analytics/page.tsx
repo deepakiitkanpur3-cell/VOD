@@ -1,10 +1,8 @@
-// ISR Server Component — refreshes every 60 s, auth via cookies()
+// SSR Server Component — always fetched fresh (no ISR cache), auth via cookies()
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { api } from '@/lib/api';
 import AnalyticsClient from './_components/AnalyticsClient';
-
-export const revalidate = 60;
 
 export default async function AnalyticsPage() {
   const cookieStore = await cookies();

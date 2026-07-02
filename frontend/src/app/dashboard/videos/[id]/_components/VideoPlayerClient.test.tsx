@@ -2,6 +2,10 @@ import { render, screen } from '@testing-library/react';
 import VideoPlayerClient from './VideoPlayerClient';
 import { Video } from '@/lib/api';
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), refresh: jest.fn() }),
+}));
+
 const base: Video = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   title: 'Intro to Algorithms',
