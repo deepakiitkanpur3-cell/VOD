@@ -10,7 +10,10 @@ function formatBytes(bytes: number): string {
 export function StatCards({ videos }: { videos: Video[] }) {
   const total      = videos.length;
   const ready      = videos.filter(v => v.status === 'ready').length;
-  const storage    = videos.reduce((s, v) => s + (v.file_size_bytes ?? 0), 0);
+  // file_size_bytes comes back as a string — Postgres BIGINT is serialized as a
+  // string by the pg driver to avoid JS number-precision loss — so Number() it
+  // explicitly, or `+` silently string-concatenates instead of summing.
+  const storage    = videos.reduce((s, v) => s + Number(v.file_size_bytes ?? 0), 0);
   const depts      = new Set(videos.map(v => v.department)).size;
 
   const cards = [
