@@ -238,19 +238,27 @@ export async function uploadRoutes(app: FastifyInstance) {
     const sessionKey = `upload:session:${uploadId}`;
     const session    = await redis.hgetall(sessionKey);
 
+    // A genuinely nonexistent uploadId and one that exists but belongs to a
+    // different video/owner must be indistinguishable — same status code AND
+    // same message — otherwise the response itself confirms a given uploadId
+    // is real to a caller who has no right to it (the same "don't leak
+    // existence" principle applied to org-scoped reads elsewhere).
+    const sessionInvalid = () =>
+      reply.status(410).send({ error: 'Upload session expired. Please start a new upload.' });
+
     if (!session || !session.videoId) {
-      return reply.status(410).send({ error: 'Upload session expired. Please start a new upload.' });
+      return sessionInvalid();
     }
 
     if (session.videoId !== id) {
-      return reply.status(403).send({ error: 'Upload session does not match this video ID' });
+      return sessionInvalid();
     }
 
     // Matches the ownership check already on GET /:id/upload/status — this
     // route was missing it, letting any authenticated user post chunks into
     // someone else's in-progress upload session if they obtained its uploadId.
     if (session.ownerId !== request.user.sub) {
-      return reply.status(403).send({ error: 'Forbidden' });
+      return sessionInvalid();
     }
 
     const totalChunks = parseInt(session.totalChunks, 10);
@@ -328,12 +336,15 @@ export async function uploadRoutes(app: FastifyInstance) {
       const sessionKey = `upload:session:${uploadId}`;
       const session    = await redis.hgetall(sessionKey);
 
-      if (!session || !session.videoId) {
-        return reply.status(404).send({ error: 'No active upload session found' });
-      }
+      // Same non-distinguishability requirement as POST /:id/upload/chunk —
+      // one status code and message for "doesn't exist" / "wrong video" /
+      // "not yours", so the response can't confirm a given uploadId is real.
+      const sessionNotFound = () =>
+        reply.status(404).send({ error: 'No active upload session found' });
 
-      if (session.videoId !== id) return reply.status(403).send({ error: 'Forbidden' });
-      if (session.ownerId !== request.user.sub) return reply.status(403).send({ error: 'Forbidden' });
+      if (!session || !session.videoId) return sessionNotFound();
+      if (session.videoId !== id) return sessionNotFound();
+      if (session.ownerId !== request.user.sub) return sessionNotFound();
 
       const chunksKey = `upload:chunks:${uploadId}`;
       const receivedChunks = (await redis.smembers(chunksKey))

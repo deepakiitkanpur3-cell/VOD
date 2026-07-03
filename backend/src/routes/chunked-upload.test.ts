@@ -72,6 +72,7 @@ void (bcrypt as unknown);
 
 const VALID_UUID  = '550e8400-e29b-41d4-a716-446655440000';
 const UPLOAD_UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const OTHER_UUID_FOR_MISMATCH = '11111111-2222-3333-4444-555555555555';
 
 // Valid mp4 magic bytes (ftypisom)
 const MP4_MAGIC = Buffer.from([0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D]);
@@ -225,7 +226,7 @@ describe('Resumable upload — init / chunk / status', () => {
       expect(res.json()).toMatchObject({ error: expect.stringMatching(/expired/i) });
     });
 
-    it('returns 403 when the caller does not own the upload session', async () => {
+    it('returns 410 (not 403) when the caller does not own the upload session — indistinguishable from a nonexistent uploadId', async () => {
       mockRedis.hgetall.mockResolvedValueOnce({ ...SESSION, ownerId: 'other-user' });
 
       const res = await app.inject({
@@ -235,8 +236,24 @@ describe('Resumable upload — init / chunk / status', () => {
         payload: MP4_MAGIC,
       });
 
-      expect(res.statusCode).toBe(403);
-      expect(res.json()).toMatchObject({ error: 'Forbidden' });
+      // Same status + message as the "session doesn't exist" case above —
+      // a caller with no rights to this uploadId can't tell it's real.
+      expect(res.statusCode).toBe(410);
+      expect(res.json()).toMatchObject({ error: expect.stringMatching(/expired/i) });
+    });
+
+    it('returns 410 (not 403) when the uploadId belongs to a different video', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce({ ...SESSION, videoId: OTHER_UUID_FOR_MISMATCH });
+
+      const res = await app.inject({
+        method:  'POST',
+        url:     `/api/videos/${VALID_UUID}/upload/chunk`,
+        headers: chunkHeaders(UPLOAD_UUID, 0),
+        payload: MP4_MAGIC,
+      });
+
+      expect(res.statusCode).toBe(410);
+      expect(res.json()).toMatchObject({ error: expect.stringMatching(/expired/i) });
     });
 
     it('returns 415 when chunk 0 fails magic byte validation', async () => {
@@ -395,6 +412,28 @@ describe('Resumable upload — init / chunk / status', () => {
         headers: { authorization: `Bearer ${authToken}` },
       });
       expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 404 (same as nonexistent) when the caller does not own the session', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce({ ...SESSION, ownerId: 'other-user' });
+      const res = await app.inject({
+        method:  'GET',
+        url:     `/api/videos/${VALID_UUID}/upload/status?uploadId=${UPLOAD_UUID}`,
+        headers: { authorization: `Bearer ${authToken}` },
+      });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ error: expect.stringMatching(/no active upload session/i) });
+    });
+
+    it('returns 404 (same as nonexistent) when the uploadId belongs to a different video', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce({ ...SESSION, videoId: OTHER_UUID_FOR_MISMATCH, ownerId: 'user-1' });
+      const res = await app.inject({
+        method:  'GET',
+        url:     `/api/videos/${VALID_UUID}/upload/status?uploadId=${UPLOAD_UUID}`,
+        headers: { authorization: `Bearer ${authToken}` },
+      });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ error: expect.stringMatching(/no active upload session/i) });
     });
   });
 });
