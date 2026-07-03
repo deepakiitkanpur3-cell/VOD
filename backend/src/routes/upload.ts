@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { pipeline } from 'stream/promises';
 import { Readable } from 'stream';
 import { createWriteStream, mkdirSync } from 'fs';
-import { unlink, writeFile, readFile, rm } from 'fs/promises';
+import { unlink, writeFile, readFile, rm, readdir, stat } from 'fs/promises';
 import { join, extname, basename } from 'path';
 import { randomUUID } from 'crypto';
 import { config } from '../config';
@@ -40,6 +40,13 @@ export const CHUNK_SIZE  = 5 * 1024 * 1024;  // 5 MB
 const SESSION_TTL        = 24 * 60 * 60;      // 24 h
 const MAX_CHUNKS         = 5_000;
 const MAX_RETRIES        = 3;
+const ASSEMBLY_LOCK_TTL  = 60;                // seconds
+
+// Safety margin against sweeping a session whose first chunk is still in
+// flight — HSET on the session key always happens before mkdirSync in
+// /upload/init, so "session key missing" already implies safe-to-delete, but
+// this adds defense-in-depth against any timing pathology.
+const ORPHAN_SWEEP_STALE_MS = 10 * 60 * 1000; // 10 minutes
 
 function hasValidMagicBytes(buffer: Buffer, mimetype: string): boolean {
   const signatures = VIDEO_MAGIC[mimetype];
@@ -239,6 +246,13 @@ export async function uploadRoutes(app: FastifyInstance) {
       return reply.status(403).send({ error: 'Upload session does not match this video ID' });
     }
 
+    // Matches the ownership check already on GET /:id/upload/status — this
+    // route was missing it, letting any authenticated user post chunks into
+    // someone else's in-progress upload session if they obtained its uploadId.
+    if (session.ownerId !== request.user.sub) {
+      return reply.status(403).send({ error: 'Forbidden' });
+    }
+
     const totalChunks = parseInt(session.totalChunks, 10);
 
     if (chunkIndex >= totalChunks) {
@@ -269,11 +283,27 @@ export async function uploadRoutes(app: FastifyInstance) {
     const receivedCount = await redis.scard(chunksKey);
 
     if (receivedCount === totalChunks) {
+      // Lock the assembly trigger — a retried/duplicate send of the final
+      // chunk can otherwise race two concurrent requests both past the
+      // receivedCount check, and the loser would try to read .part files the
+      // winner already deleted. All chunks are on disk either way once we
+      // get here, so a request that loses the lock just reports completion
+      // rather than re-doing (or racing) the file concatenation.
+      const lockKey = `upload:assembling:${uploadId}`;
+      const acquiredLock = await redis.set(lockKey, '1', 'EX', ASSEMBLY_LOCK_TTL, 'NX');
+      if (!acquiredLock) {
+        return reply.send({ complete: true, videoId: id, status: 'ready' });
+      }
+
       try {
         await assembleUpload(uploadId, session, totalChunks, id, app.log);
       } catch (err) {
         app.log.error({ err, uploadId, videoId: id, event: 'assembly_failed' });
-        // Leave Redis state intact so the client can retry by resending the last chunk
+        // Release the lock (don't just wait out its TTL) so an immediate
+        // retry — resending the last chunk, per the error message below —
+        // isn't needlessly blocked. Session/chunks state is left intact on
+        // purpose so that retry can succeed.
+        await redis.del(lockKey);
         return reply.status(500).send({ error: 'File assembly failed. Retry by re-sending the last chunk.' });
       }
       return reply.send({ complete: true, videoId: id, status: 'ready' });
@@ -361,6 +391,41 @@ async function assembleUpload(
   await redis.del(`upload:session:${uploadId}`, `upload:chunks:${uploadId}`);
 
   log.info({ event: 'upload_completed', videoId, uploadId, fileSizeBytes: totalSize });
+}
+
+// ── Orphaned tmp-dir sweep ────────────────────────────────────────────────────
+// A crashed/failed assembly (disk full, process killed mid-run) leaves both
+// the Redis session state and the tmp/<uploadId> dir intact on purpose, so a
+// client retry can resume — but if the client never retries, the Redis keys
+// eventually TTL out while the tmp dir on disk never gets swept. Same for a
+// session that never received a single chunk after /init created its dir.
+// Registered on a periodic interval by server.ts (not by buildApp() itself,
+// so it doesn't spin up background timers in every test that builds an app).
+export async function sweepOrphanedUploads(log: FastifyInstance['log']): Promise<void> {
+  const tmpRoot = join(config.uploadDir, 'tmp');
+
+  let entries: string[];
+  try {
+    entries = await readdir(tmpRoot);
+  } catch {
+    return; // tmp dir doesn't exist yet — nothing to sweep
+  }
+
+  for (const uploadId of entries) {
+    const dirPath = join(tmpRoot, uploadId);
+    try {
+      const dirStat = await stat(dirPath);
+      if (Date.now() - dirStat.mtimeMs < ORPHAN_SWEEP_STALE_MS) continue;
+
+      const sessionExists = await redis.exists(`upload:session:${uploadId}`);
+      if (sessionExists) continue;
+
+      await rm(dirPath, { recursive: true, force: true });
+      log.info({ event: 'orphan_upload_swept', uploadId });
+    } catch (err) {
+      log.warn({ err, uploadId, event: 'orphan_sweep_entry_failed' });
+    }
+  }
 }
 
 // Re-export MAX_RETRIES so tests can assert retry behaviour without hard-coding

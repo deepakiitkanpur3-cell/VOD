@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { createReadStream, statSync } from 'fs';
 import { extname } from 'path';
 import { db } from '../db/client';
+import { redis } from '../lib/redis';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -194,8 +195,9 @@ export async function videoRoutes(app: FastifyInstance) {
   });
 
   // POST /api/videos/:id/view — records a watch-time ping from the player.
-  // Called periodically + on pause/unmount, not once per full playback, so a
-  // single call is always a short duration; capped generously against abuse.
+  // Called periodically (every ~15s, see VideoPlayerClient.tsx's flush
+  // interval) + on pause/unmount, not once per full playback, so a single
+  // call is always a short duration.
   app.post<{ Params: { id: string }; Body: { watchDurationSec: number } }>(
     '/:id/view',
     {
@@ -205,7 +207,9 @@ export async function videoRoutes(app: FastifyInstance) {
           required: ['watchDurationSec'],
           additionalProperties: false,
           properties: {
-            watchDurationSec: { type: 'integer', minimum: 1, maximum: 86400 },
+            // Real pings are ~15s of accumulated delta at most; 60 gives
+            // headroom without leaving room to fabricate hours per call.
+            watchDurationSec: { type: 'integer', minimum: 1, maximum: 60 },
           },
         },
       },
@@ -220,6 +224,17 @@ export async function videoRoutes(app: FastifyInstance) {
         [request.params.id, request.user.org_id]
       );
       if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
+
+      // Throttle to roughly the real flush cadence, per user+video. A
+      // fastify-rate-limit route config can't key on request.user here (the
+      // plugin's global onRequest hook runs before this route's own
+      // app.authenticate hook, so request.user isn't populated yet) — so this
+      // is a manual Redis NX check instead. Faster-than-cadence calls no-op
+      // silently (204, no insert) rather than erroring, since the frontend's
+      // own fire-and-forget recordView() ignores failures anyway.
+      const throttleKey = `view-throttle:${request.user.sub}:${request.params.id}`;
+      const allowed = await redis.set(throttleKey, '1', 'EX', 10, 'NX');
+      if (!allowed) return reply.status(204).send();
 
       await db.query(
         "INSERT INTO video_views (video_id, watch_duration_sec, source) VALUES ($1, $2, 'live')",

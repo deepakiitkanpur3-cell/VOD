@@ -225,6 +225,20 @@ describe('Resumable upload — init / chunk / status', () => {
       expect(res.json()).toMatchObject({ error: expect.stringMatching(/expired/i) });
     });
 
+    it('returns 403 when the caller does not own the upload session', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce({ ...SESSION, ownerId: 'other-user' });
+
+      const res = await app.inject({
+        method:  'POST',
+        url:     `/api/videos/${VALID_UUID}/upload/chunk`,
+        headers: chunkHeaders(UPLOAD_UUID, 0),
+        payload: MP4_MAGIC,
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: 'Forbidden' });
+    });
+
     it('returns 415 when chunk 0 fails magic byte validation', async () => {
       mockRedis.hgetall.mockResolvedValueOnce(SESSION);
       mockRedis.del.mockResolvedValueOnce(2);
@@ -291,6 +305,54 @@ describe('Resumable upload — init / chunk / status', () => {
       expect(mockQuery).toHaveBeenCalledWith(
         expect.stringContaining('UPDATE videos'),
         expect.arrayContaining([VALID_UUID])
+      );
+    });
+
+    it('reports completion without re-running assembly when the lock is already held (concurrent final-chunk race)', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce(SESSION);
+      mockWriteFile.mockResolvedValueOnce(undefined);
+      mockRedis.sadd.mockResolvedValueOnce(1);
+      mockRedis.expire.mockResolvedValueOnce(1);
+      mockRedis.scard.mockResolvedValueOnce(2); // 2 of 2 = complete
+      // Lock NX fails — another concurrent request already won it
+      mockRedis.set.mockResolvedValueOnce(null);
+
+      const res = await app.inject({
+        method:  'POST',
+        url:     `/api/videos/${VALID_UUID}/upload/chunk`,
+        headers: chunkHeaders(UPLOAD_UUID, 1),
+        payload: Buffer.from([0x01, 0x02, 0x03]),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ complete: true, videoId: VALID_UUID, status: 'ready' });
+      // Assembly (and its DB UPDATE) must NOT have run for the losing request
+      expect(mockPipeline).not.toHaveBeenCalled();
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('releases the assembly lock and leaves session state intact when assembly fails', async () => {
+      mockRedis.hgetall.mockResolvedValueOnce(SESSION);
+      mockWriteFile.mockResolvedValueOnce(undefined);
+      mockRedis.sadd.mockResolvedValueOnce(1);
+      mockRedis.expire.mockResolvedValueOnce(1);
+      mockRedis.scard.mockResolvedValueOnce(2);
+      mockRedis.set.mockResolvedValueOnce('OK'); // lock acquired
+      mockPipeline.mockRejectedValueOnce(new Error('disk full'));
+
+      const res = await app.inject({
+        method:  'POST',
+        url:     `/api/videos/${VALID_UUID}/upload/chunk`,
+        headers: chunkHeaders(UPLOAD_UUID, 1),
+        payload: Buffer.from([0x01, 0x02, 0x03]),
+      });
+
+      expect(res.statusCode).toBe(500);
+      expect(mockRedis.del).toHaveBeenCalledWith('upload:assembling:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+      // Session/chunks keys are NOT among the del calls — only the lock is released
+      expect(mockRedis.del).not.toHaveBeenCalledWith(
+        `upload:session:${UPLOAD_UUID}`,
+        `upload:chunks:${UPLOAD_UUID}`
       );
     });
   });

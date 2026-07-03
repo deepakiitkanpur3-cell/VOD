@@ -11,6 +11,19 @@ const DUMMY_HASH = bcrypt.hashSync(randomBytes(32).toString('hex'), 12);
 const ACCESS_TTL_SEC  = 15 * 60;           // 15 minutes
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 
+// Cursor-based key enumeration — unlike KEYS, never blocks the Redis event
+// loop for other clients while walking a large keyspace.
+async function scanKeys(pattern: string): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor = '0';
+  do {
+    const [nextCursor, batch] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+    keys.push(...batch);
+    cursor = nextCursor;
+  } while (cursor !== '0');
+  return keys;
+}
+
 function cookieOpts(maxAge: number) {
   return {
     httpOnly: true  as const,
@@ -208,7 +221,23 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   // POST /api/auth/refresh
-  app.post('/refresh', async (request, reply) => {
+  app.post(
+    '/refresh',
+    {
+      // Every other auth-sensitive route (login, register) has a per-route
+      // limit tighter than the global 100/min; refresh had none. Generous
+      // enough for legitimate multi-tab/multi-device use (each access token
+      // is only good for 15 minutes) while still bounding brute-force/replay
+      // spam attempts.
+      config: {
+        rateLimit: {
+          max: 20,
+          timeWindow: '5 minutes',
+          keyGenerator: (request) => request.ip,
+        },
+      },
+    },
+    async (request, reply) => {
     const refreshCookie = request.cookies.vod_refresh;
     if (!refreshCookie) {
       return reply.status(401).send({ error: 'No refresh token' });
@@ -228,7 +257,10 @@ export async function authRoutes(app: FastifyInstance) {
     if (!stored) {
       // Token missing from Redis — either already used or revoked.
       // Treat as a possible replay attack: revoke ALL refresh tokens for this user.
-      const allKeys = await redis.keys(`refresh:${userId}:*`);
+      // SCAN (not KEYS) — KEYS blocks the single-threaded Redis event loop for
+      // every client while it walks the whole keyspace; SCAN is cursor-based
+      // and non-blocking, at the cost of needing a loop here.
+      const allKeys = await scanKeys(`refresh:${userId}:*`);
       if (allKeys.length > 0) {
         await redis.del(...allKeys);
       }
@@ -264,7 +296,8 @@ export async function authRoutes(app: FastifyInstance) {
       .setCookie('vod_token',   accessToken,  cookieOpts(ACCESS_TTL_SEC))
       .setCookie('vod_refresh', refreshToken, cookieOpts(REFRESH_TTL_SEC))
       .send({ ok: true });
-  });
+    }
+  );
 
   // POST /api/auth/logout
   app.post('/logout', async (request, reply) => {

@@ -1,5 +1,6 @@
 import { buildApp } from '../app';
 import { db } from '../db/client';
+import { redis } from '../lib/redis';
 import bcrypt from 'bcryptjs';
 
 jest.mock('../db/client', () => ({
@@ -14,6 +15,8 @@ jest.mock('../lib/redis', () => ({
     keys: jest.fn().mockResolvedValue([]),
   },
 }));
+
+const mockRedisSet = redis.set as jest.Mock;
 
 jest.mock('bcryptjs', () => ({
   __esModule: true,
@@ -545,5 +548,34 @@ describe('/api/videos routes', () => {
     });
 
     expect(res.statusCode).toBe(404);
+  });
+
+  it('returns 400 when watchDurationSec exceeds the 60s per-call cap', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/view`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { watchDurationSec: 3600 },
+    });
+
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('silently no-ops (204, no INSERT) when the per-user-per-video throttle is active', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ id: VALID_UUID }] } as never);
+    // Throttle key already set (NX fails) — simulates a call faster than the
+    // real ~15s flush cadence
+    mockRedisSet.mockResolvedValueOnce(null);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/view`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { watchDurationSec: 30 },
+    });
+
+    expect(res.statusCode).toBe(204);
+    // Only the org-check SELECT ran — no INSERT INTO video_views
+    expect(mockQuery).toHaveBeenCalledTimes(1);
   });
 });

@@ -21,7 +21,7 @@ jest.mock('../lib/redis', () => ({
     set:  jest.fn(),
     get:  jest.fn(),
     del:  jest.fn(),
-    keys: jest.fn(),
+    scan: jest.fn(),
   },
 }));
 
@@ -32,7 +32,7 @@ const mockHash    = (bcrypt as unknown as { hash: jest.Mock }).hash;
 const mockRedisSet  = redis.set  as jest.Mock;
 const mockRedisGet  = redis.get  as jest.Mock;
 const mockRedisDel  = redis.del  as jest.Mock;
-const mockRedisKeys = redis.keys as jest.Mock;
+const mockRedisScan = redis.scan as jest.Mock;
 
 // POST /register runs its org+user inserts on a checked-out transaction
 // client (db.connect()), not the shared pool — this builds that mock client
@@ -59,7 +59,8 @@ describe('/api/auth routes', () => {
     mockRedisSet.mockResolvedValue('OK');
     mockRedisGet.mockResolvedValue(null);
     mockRedisDel.mockResolvedValue(1);
-    mockRedisKeys.mockResolvedValue([]);
+    // scanKeys() loops until cursor is '0' — a single ['0', []] resolves immediately
+    mockRedisScan.mockResolvedValue(['0', []]);
 
     app = await buildApp({ logger: false });
     authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: 'org-1' });
@@ -396,7 +397,28 @@ describe('/api/auth routes', () => {
 
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: 'Refresh token expired or already used' });
-    expect(mockRedisKeys).toHaveBeenCalledWith('refresh:user-1:*');
+    expect(mockRedisScan).toHaveBeenCalledWith('0', 'MATCH', 'refresh:user-1:*', 'COUNT', 100);
+  });
+
+  it('refresh: paginates through multiple SCAN cursors and deletes every key found', async () => {
+    const tokenId = 'test-token-id-multi';
+    const refreshToken = app.jwt.sign({ sub: 'user-1', tokenId }, { expiresIn: '7d' });
+
+    // Two-page SCAN result — the loop must follow the cursor until it's '0'
+    mockRedisScan
+      .mockResolvedValueOnce(['17', ['refresh:user-1:a']])
+      .mockResolvedValueOnce(['0', ['refresh:user-1:b']]);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: { cookie: `vod_refresh=${refreshToken}` },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(mockRedisScan).toHaveBeenCalledTimes(2);
+    expect(mockRedisScan).toHaveBeenNthCalledWith(2, '17', 'MATCH', 'refresh:user-1:*', 'COUNT', 100);
+    expect(mockRedisDel).toHaveBeenCalledWith('refresh:user-1:a', 'refresh:user-1:b');
   });
 
   it('refresh: rotates both cookies and returns 200 on valid token', async () => {
