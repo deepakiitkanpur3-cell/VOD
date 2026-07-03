@@ -23,10 +23,10 @@ function cookieOpts(maxAge: number) {
 
 async function issueTokenPair(
   app: FastifyInstance,
-  user: { id: string; email: string; role: string }
+  user: { id: string; email: string; role: string; org_id: string }
 ) {
   const accessToken = app.jwt.sign(
-    { sub: user.id, email: user.email, role: user.role },
+    { sub: user.id, email: user.email, role: user.role, org_id: user.org_id },
     { expiresIn: '15m' }
   );
 
@@ -90,14 +90,35 @@ export async function authRoutes(app: FastifyInstance) {
       }
 
       const password_hash = await bcrypt.hash(password, 12);
-      const { rows } = await db.query(
-        `INSERT INTO users (org_name, username, email, password_hash, phone, logo_url, role)
-         VALUES ($1, $2, $3, $4, $5, $6, 'admin')
-         RETURNING id, email, username, org_name, role`,
-        [org_name.trim(), username.trim(), normalizedEmail, password_hash, phone.trim(), logo_url ?? null]
-      );
 
-      const user = rows[0];
+      // Self-registration always creates a brand-new organization — there is no
+      // "join an existing org" flow yet — so the org insert and user insert are
+      // wrapped in a transaction for atomicity.
+      const client = await db.connect();
+      let user: { id: string; email: string; username: string; org_name: string; role: string; org_id: string };
+      try {
+        await client.query('BEGIN');
+        const { rows: orgRows } = await client.query(
+          'INSERT INTO organizations (name) VALUES ($1) RETURNING id',
+          [org_name.trim()]
+        );
+        const orgId = orgRows[0].id;
+
+        const { rows: userRows } = await client.query(
+          `INSERT INTO users (org_name, username, email, password_hash, phone, logo_url, role, org_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 'admin', $7)
+           RETURNING id, email, username, org_name, role, org_id`,
+          [org_name.trim(), username.trim(), normalizedEmail, password_hash, phone.trim(), logo_url ?? null, orgId]
+        );
+        user = userRows[0];
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+
       const { accessToken, refreshToken } = await issueTokenPair(app, user);
 
       return reply
@@ -141,7 +162,7 @@ export async function authRoutes(app: FastifyInstance) {
       const { email, password } = request.body;
 
       const { rows } = await db.query(
-        'SELECT id, email, password_hash, role FROM users WHERE email = $1',
+        'SELECT id, email, password_hash, role, org_id FROM users WHERE email = $1',
         [email.toLowerCase().trim()]
       );
 
@@ -223,7 +244,7 @@ export async function authRoutes(app: FastifyInstance) {
     await redis.del(redisKey);
 
     const { rows } = await db.query(
-      'SELECT id, email, role FROM users WHERE id = $1',
+      'SELECT id, email, role, org_id FROM users WHERE id = $1',
       [userId]
     );
     if (rows.length === 0) {

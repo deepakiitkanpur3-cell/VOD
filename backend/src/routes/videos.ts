@@ -17,9 +17,10 @@ export async function videoRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
 
   // GET /api/videos
-  app.get('/', async (_req, reply) => {
+  app.get('/', async (request, reply) => {
     const { rows } = await db.query(
-      'SELECT * FROM videos ORDER BY created_at DESC'
+      'SELECT * FROM videos WHERE org_id = $1 ORDER BY created_at DESC',
+      [request.user.org_id]
     );
     return reply.send(rows);
   });
@@ -30,9 +31,11 @@ export async function videoRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
     const { rows } = await db.query(
-      'SELECT * FROM videos WHERE id = $1',
-      [request.params.id]
+      'SELECT * FROM videos WHERE id = $1 AND org_id = $2',
+      [request.params.id, request.user.org_id]
     );
+    // 404 regardless of whether the ID belongs to another org or doesn't
+    // exist at all — a 403 would confirm the row exists elsewhere.
     if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
     return reply.send(rows[0]);
   });
@@ -43,8 +46,8 @@ export async function videoRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
     const { rows } = await db.query(
-      'SELECT id, status, updated_at AS "updatedAt" FROM videos WHERE id = $1',
-      [request.params.id]
+      'SELECT id, status, updated_at AS "updatedAt" FROM videos WHERE id = $1 AND org_id = $2',
+      [request.params.id, request.user.org_id]
     );
     if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
     return reply.send(rows[0]);
@@ -87,8 +90,8 @@ export async function videoRoutes(app: FastifyInstance) {
       } = request.body;
 
       const { rows } = await db.query(
-        `INSERT INTO videos (title, course, department, description, language, uploaded_by)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO videos (title, course, department, description, language, uploaded_by, org_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING *`,
         [
           title.trim(),
@@ -97,6 +100,7 @@ export async function videoRoutes(app: FastifyInstance) {
           description.trim(),
           language.trim(),
           request.user.sub,
+          request.user.org_id,
         ]
       );
 
@@ -138,12 +142,14 @@ export async function videoRoutes(app: FastifyInstance) {
       }
 
       const { rows: existing } = await db.query(
-        'SELECT uploaded_by FROM videos WHERE id = $1',
+        'SELECT org_id FROM videos WHERE id = $1',
         [request.params.id]
       );
-      if (existing.length === 0) return reply.status(404).send({ error: 'Video not found' });
-      if (existing[0].uploaded_by !== request.user.sub) {
-        return reply.status(403).send({ error: 'Forbidden' });
+      // Cross-org → 404 (don't confirm the video exists in another org).
+      // Same-org, any user → allowed: every user in an org is an admin of
+      // that org's shared video library, not just the original uploader.
+      if (existing.length === 0 || existing[0].org_id !== request.user.org_id) {
+        return reply.status(404).send({ error: 'Video not found' });
       }
 
       const body = request.body;
@@ -174,14 +180,14 @@ export async function videoRoutes(app: FastifyInstance) {
     if (!UUID_RE.test(request.params.id)) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
-    // Fetch before delete to enforce ownership (OWASP-08: IDOR prevention)
+    // Fetch before delete to enforce org scoping (OWASP-08: IDOR prevention).
+    // Cross-org → 404; same-org, any user → allowed (org-wide management).
     const { rows } = await db.query(
-      'SELECT uploaded_by FROM videos WHERE id = $1',
+      'SELECT org_id FROM videos WHERE id = $1',
       [request.params.id]
     );
-    if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
-    if (rows[0].uploaded_by !== request.user.sub) {
-      return reply.status(403).send({ error: 'Forbidden' });
+    if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
+      return reply.status(404).send({ error: 'Video not found' });
     }
     await db.query('DELETE FROM videos WHERE id = $1', [request.params.id]);
     return reply.status(204).send();
@@ -209,7 +215,10 @@ export async function videoRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid video ID' });
       }
 
-      const { rows } = await db.query('SELECT id FROM videos WHERE id = $1', [request.params.id]);
+      const { rows } = await db.query(
+        'SELECT id FROM videos WHERE id = $1 AND org_id = $2',
+        [request.params.id, request.user.org_id]
+      );
       if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
 
       await db.query(
@@ -233,25 +242,27 @@ export async function streamRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid video ID' });
       }
 
-      // Verify JWT from cookie or query param
-      let authed = false;
+      // Verify JWT from cookie or query param, capturing org_id from whichever
+      // path actually verified — the query-param branch doesn't populate
+      // request.user, so org_id has to come from the decoded payload directly.
+      let orgId: string | undefined;
       try {
         await request.jwtVerify();
-        authed = true;
+        orgId = request.user.org_id;
       } catch {
         const qToken = (request.query as { token?: string }).token;
         if (qToken) {
           try {
-            app.jwt.verify(qToken);
-            authed = true;
+            const payload = app.jwt.verify<{ org_id: string }>(qToken);
+            orgId = payload.org_id;
           } catch { /* invalid token */ }
         }
       }
-      if (!authed) return reply.status(401).send({ error: 'Unauthorized' });
+      if (!orgId) return reply.status(401).send({ error: 'Unauthorized' });
 
       const { rows } = await db.query(
-        'SELECT file_path, status FROM videos WHERE id = $1',
-        [request.params.id]
+        'SELECT file_path, status FROM videos WHERE id = $1 AND org_id = $2',
+        [request.params.id, orgId]
       );
       if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
       if (rows[0].status !== 'ready' || !rows[0].file_path) {

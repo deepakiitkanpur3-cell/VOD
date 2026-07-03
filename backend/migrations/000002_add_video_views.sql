@@ -1,3 +1,5 @@
+-- Up Migration
+
 -- Create video_views table for watch-time analytics
 CREATE TABLE IF NOT EXISTS video_views (
   id                 BIGSERIAL PRIMARY KEY,
@@ -36,3 +38,7 @@ BEGIN
     END LOOP;
   END LOOP;
 END $$;
+
+-- Down Migration
+
+DROP TABLE IF EXISTS video_views;

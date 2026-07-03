@@ -26,6 +26,8 @@ jest.mock('bcryptjs', () => ({
 const mockQuery = db.query as jest.Mock;
 const mockHash = (bcrypt as unknown as { hash: jest.Mock }).hash;
 
+const ORG_ID = 'org-1';
+
 describe('/api/users routes', () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   let adminToken: string;
@@ -35,8 +37,8 @@ describe('/api/users routes', () => {
     jest.resetAllMocks();
     mockHash.mockResolvedValue('$2b$12$hashed');
     app = await buildApp({ logger: false });
-    adminToken = app.jwt.sign({ sub: 'admin-uuid', email: 'admin@iitk.ac.in', role: 'admin' });
-    operatorToken = app.jwt.sign({ sub: 'op-uuid', email: 'op@iitk.ac.in', role: 'operator' });
+    adminToken = app.jwt.sign({ sub: 'admin-uuid', email: 'admin@iitk.ac.in', role: 'admin', org_id: ORG_ID });
+    operatorToken = app.jwt.sign({ sub: 'op-uuid', email: 'op@iitk.ac.in', role: 'operator', org_id: ORG_ID });
   });
 
   afterEach(() => app.close());
@@ -78,6 +80,21 @@ describe('/api/users routes', () => {
     expect(body).toHaveLength(2);
     expect(body[0]).toMatchObject({ email: 'admin@iitk.ac.in', role: 'admin' });
     expect(body[0]).not.toHaveProperty('password_hash');
+  });
+
+  it('scopes the user list query to the caller\'s org_id', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    await app.inject({
+      method: 'GET',
+      url: '/api/users',
+      headers: { Cookie: `vod_token=${adminToken}` },
+    });
+
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('org_id'),
+      [ORG_ID]
+    );
   });
 
   // ─── POST /api/users ─────────────────────────────────────────────────────
@@ -193,7 +210,28 @@ describe('/api/users routes', () => {
     expect(mockQuery).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining('INSERT INTO users'),
-      ['new@iitk.ac.in', '$2b$12$hashed', 'admin']
+      ['new@iitk.ac.in', '$2b$12$hashed', 'admin', ORG_ID]
+    );
+  });
+
+  it('new users join the inviting admin\'s org_id', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [] } as never)
+      .mockResolvedValueOnce({
+        rows: [{ id: 'x', email: 'new@iitk.ac.in', role: 'admin', created_at: '' }],
+      } as never);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      headers: { Cookie: `vod_token=${adminToken}`, 'Content-Type': 'application/json' },
+      payload: { email: 'new@iitk.ac.in', password: 'Password123!' },
+    });
+
+    expect(mockQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('org_id'),
+      expect.arrayContaining([ORG_ID])
     );
   });
 });

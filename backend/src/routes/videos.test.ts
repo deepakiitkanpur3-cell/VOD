@@ -28,6 +28,9 @@ const mockQuery = db.query as jest.Mock;
 // Suppress unused import warning — bcrypt mock must be imported to be hoisted
 void (bcrypt as unknown);
 
+const ORG_ID = 'org-1';
+const OTHER_ORG_ID = 'org-2';
+
 const VIDEO_STUB = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   title: 'Intro to Algorithms',
@@ -40,6 +43,7 @@ const VIDEO_STUB = {
   file_size_bytes: null,
   original_filename: null,
   uploaded_by: 'user-1',
+  org_id: ORG_ID,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 };
@@ -54,7 +58,7 @@ describe('/api/videos routes', () => {
   beforeAll(async () => {
     app = await buildApp({ logger: false });
     // Sign directly — avoids login round-trip and is independent of OWASP-06 cookie fix
-    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: ORG_ID });
   });
 
   afterAll(() => app.close());
@@ -96,6 +100,21 @@ describe('/api/videos routes', () => {
     expect(res.json()).toEqual([]);
   });
 
+  it('scopes the video list query to the caller\'s org_id', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    await app.inject({
+      method: 'GET',
+      url: '/api/videos',
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('org_id'),
+      [ORG_ID]
+    );
+  });
+
   // ─── GET /api/videos/:id ────────────────────────────────────────────────
 
   it('returns a single video by ID', async () => {
@@ -122,6 +141,25 @@ describe('/api/videos routes', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ error: 'Video not found' });
+  });
+
+  it('returns 404 (not 403) for a video belonging to another org — same DB result as not-found', async () => {
+    // The org-scoped query itself excludes cross-org rows, so the DB simply
+    // returns no rows — indistinguishable from a nonexistent ID, which is
+    // the point (a 403 here would confirm the video exists in another org).
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('org_id'),
+      [VALID_UUID, ORG_ID]
+    );
   });
 
   it('returns 400 for a non-UUID video ID', async () => {
@@ -182,6 +220,22 @@ describe('/api/videos routes', () => {
     );
   });
 
+  it('stamps new videos with the caller\'s org_id', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [VIDEO_STUB] } as never);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/videos',
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Lecture', course: 'CS101', department: 'CS' },
+    });
+
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO videos'),
+      expect.arrayContaining([ORG_ID])
+    );
+  });
+
   it('returns 400 when title is missing', async () => {
     const res = await app.inject({
       method: 'POST',
@@ -226,10 +280,24 @@ describe('/api/videos routes', () => {
 
   // ─── DELETE /api/videos/:id ──────────────────────────────────────────────
 
-  it('deletes a video and returns 204', async () => {
-    // SELECT ownership check — video belongs to user-1 (same as authToken.sub)
-    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-1' }] } as never);
+  it('owner deletes a video and returns 204', async () => {
+    // SELECT org check — video belongs to the caller's org
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: ORG_ID }] } as never);
     // DELETE
+    mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    expect(res.statusCode).toBe(204);
+  });
+
+  it('a different user in the same org can also delete — org-wide management', async () => {
+    // Video was uploaded by someone else, but org_id matches the caller's org
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: ORG_ID }] } as never);
     mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
 
     const res = await app.inject({
@@ -255,9 +323,9 @@ describe('/api/videos routes', () => {
     expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
-  it('returns 403 when deleting a video owned by another user', async () => {
-    // SELECT returns a different owner
-    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'other-user' }] } as never);
+  it('returns 404 (not 403) when deleting a video belonging to another org', async () => {
+    // SELECT returns a different org — cross-org must not confirm existence via 403
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: OTHER_ORG_ID }] } as never);
 
     const res = await app.inject({
       method: 'DELETE',
@@ -265,8 +333,8 @@ describe('/api/videos routes', () => {
       headers: { authorization: `Bearer ${authToken}` },
     });
 
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toMatchObject({ error: 'Forbidden' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
   it('returns 401 for DELETE without a token', async () => {
@@ -310,7 +378,7 @@ describe('/api/videos routes', () => {
   // ─── PATCH /api/videos/:id (FIX 6) ───────────────────────────────────────
 
   it('owner can update title — returns the updated record', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-1' }] } as never);
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: ORG_ID }] } as never);
     mockQuery.mockResolvedValueOnce({ rows: [{ ...VIDEO_STUB, title: 'Updated Title' }] } as never);
 
     const res = await app.inject({
@@ -322,6 +390,20 @@ describe('/api/videos routes', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ title: 'Updated Title' });
+  });
+
+  it('a different user in the same org can also patch — org-wide management', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: ORG_ID }] } as never);
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...VIDEO_STUB, title: 'Updated Title' }] } as never);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/videos/${VALID_UUID}`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { title: 'Updated Title' },
+    });
+
+    expect(res.statusCode).toBe(200);
   });
 
   it('returns 404 when patching a non-existent video', async () => {
@@ -338,8 +420,8 @@ describe('/api/videos routes', () => {
     expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
-  it('returns 403 when a different user tries to patch', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'other-user' }] } as never);
+  it('returns 404 (not 403) when a video belonging to another org is patched', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: OTHER_ORG_ID }] } as never);
 
     const res = await app.inject({
       method: 'PATCH',
@@ -348,8 +430,8 @@ describe('/api/videos routes', () => {
       payload: { title: 'Updated Title' },
     });
 
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toMatchObject({ error: 'Forbidden' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
   it('returns 400 when PATCH title contains HTML characters', async () => {
@@ -428,5 +510,40 @@ describe('/api/videos routes', () => {
       url: `/api/videos/${VALID_UUID}/status`,
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  // ─── POST /api/videos/:id/view — org scoping ────────────────────────────
+
+  it('records a view when the video belongs to the caller\'s org', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ id: VALID_UUID }] } as never);
+    mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/view`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { watchDurationSec: 30 },
+    });
+
+    expect(res.statusCode).toBe(204);
+    expect(mockQuery).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('org_id'),
+      [VALID_UUID, ORG_ID]
+    );
+  });
+
+  it('returns 404 recording a view for a video in another org', async () => {
+    // Org-scoped existence check finds nothing for a foreign-org video ID
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/view`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { watchDurationSec: 30 },
+    });
+
+    expect(res.statusCode).toBe(404);
   });
 });

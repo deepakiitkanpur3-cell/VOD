@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import { redis } from '../lib/redis';
 
 jest.mock('../db/client', () => ({
-  db: { query: jest.fn() },
+  db: { query: jest.fn(), connect: jest.fn() },
 }));
 
 jest.mock('bcryptjs', () => ({
@@ -26,12 +26,27 @@ jest.mock('../lib/redis', () => ({
 }));
 
 const mockQuery   = db.query as jest.Mock;
+const mockConnect = db.connect as jest.Mock;
 const mockCompare = (bcrypt as unknown as { compare: jest.Mock }).compare;
 const mockHash    = (bcrypt as unknown as { hash: jest.Mock }).hash;
 const mockRedisSet  = redis.set  as jest.Mock;
 const mockRedisGet  = redis.get  as jest.Mock;
 const mockRedisDel  = redis.del  as jest.Mock;
 const mockRedisKeys = redis.keys as jest.Mock;
+
+// POST /register runs its org+user inserts on a checked-out transaction
+// client (db.connect()), not the shared pool — this builds that mock client
+// so BEGIN / INSERT organizations / INSERT users / COMMIT resolve in order.
+function mockRegisterTransaction(userRow: Record<string, unknown>, orgId = 'org-new') {
+  const clientQuery = jest.fn()
+    .mockResolvedValueOnce(undefined)              // BEGIN
+    .mockResolvedValueOnce({ rows: [{ id: orgId }] }) // INSERT INTO organizations
+    .mockResolvedValueOnce({ rows: [userRow] })     // INSERT INTO users
+    .mockResolvedValueOnce(undefined);              // COMMIT
+  const client = { query: clientQuery, release: jest.fn() };
+  mockConnect.mockResolvedValueOnce(client);
+  return client;
+}
 
 describe('/api/auth routes', () => {
   // Fresh app per test so the per-route rate-limit store never accumulates across tests.
@@ -47,7 +62,7 @@ describe('/api/auth routes', () => {
     mockRedisKeys.mockResolvedValue([]);
 
     app = await buildApp({ logger: false });
-    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: 'org-1' });
   });
 
   afterEach(() => app.close());
@@ -225,9 +240,9 @@ describe('/api/auth routes', () => {
 
   it('register: returns 201 and sets both httpOnly cookies on valid data', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [] } as never); // no duplicate
-    mockQuery.mockResolvedValueOnce({
-      rows: [{ id: 'user-new', email: 'new@org.com', username: 'newuser', org_name: 'My Org', role: 'admin' }],
-    } as never); // INSERT
+    mockRegisterTransaction({
+      id: 'user-new', email: 'new@org.com', username: 'newuser', org_name: 'My Org', role: 'admin', org_id: 'org-new',
+    });
     mockHash.mockResolvedValueOnce('$2b$12$hashed');
 
     const res = await app.inject({
@@ -299,9 +314,9 @@ describe('/api/auth routes', () => {
 
   it('register: normalises email to lower-case before inserting', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    mockQuery.mockResolvedValueOnce({
-      rows: [{ id: 'u1', email: 'upper@org.com', username: 'testuser', org_name: 'Org', role: 'admin' }],
-    } as never);
+    mockRegisterTransaction({
+      id: 'u1', email: 'upper@org.com', username: 'testuser', org_name: 'Org', role: 'admin', org_id: 'org-new',
+    });
     mockHash.mockResolvedValueOnce('$2b$12$hashed');
 
     await app.inject({
@@ -324,9 +339,9 @@ describe('/api/auth routes', () => {
 
   it('register: accepts optional logo_url and omits it from cookie payload', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    mockQuery.mockResolvedValueOnce({
-      rows: [{ id: 'u2', email: 'logo@org.com', username: 'logouser', org_name: 'Org', role: 'admin' }],
-    } as never);
+    mockRegisterTransaction({
+      id: 'u2', email: 'logo@org.com', username: 'logouser', org_name: 'Org', role: 'admin', org_id: 'org-new',
+    });
     mockHash.mockResolvedValueOnce('$2b$12$hashed');
 
     const res = await app.inject({

@@ -9,6 +9,10 @@
 //   OWASP-05  yes — title stored verbatim; HTML not stripped before INSERT
 //   OWASP-06  yes — login returns token in body; no Set-Cookie httpOnly header set
 //   OWASP-08  yes — DELETE has no ownership check; any user can delete any video
+//   OWASP-08b yes (2026-07-03 org-model fix) — DELETE had no ORG check at all; a
+//             cross-org video ID must 404 (not 403 — don't confirm existence
+//             elsewhere), while same-org/different-uploader is intentionally
+//             allowed (org-wide video management, not per-uploader)
 
 import { buildApp } from '../../app';
 import { db } from '../../db/client';
@@ -44,7 +48,7 @@ describe('Security Regression Suite', () => {
     // One slow hash computed once for the whole suite
     validHash = await bcrypt.hash('correct-horse-battery-staple', 12);
     app = await buildApp({ logger: false });
-    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: 'org-1' });
   });
 
   afterAll(() => app.close());
@@ -298,24 +302,40 @@ describe('Security Regression Suite', () => {
 
   // ─── OWASP-08 ─────────────────────────────────────────────────────────────
   // Audit finding: DELETE /api/videos/:id runs "DELETE FROM videos WHERE id = $1"
-  // with no AND uploaded_by = req.user.sub check.
-  // Confirmed: HTTP 204 returned when any authenticated user deletes any video UUID.
+  // with no ownership/org check at all.
+  // Fix (2026-07-03): scoped by org_id, not uploaded_by — every user in an org
+  // is an admin of that org's shared library, so same-org/different-uploader
+  // is allowed by design; only cross-org access is denied, and denied as a
+  // 404 (not 403) so a cross-org ID never confirms the video exists elsewhere.
 
-  it('given operator-B, when deleting a video uploaded by operator-A, then it returns 403', async () => {
-    // Arrange — two distinct authenticated principals
-    const tokenB = app.jwt.sign({ sub: 'user-b', email: 'b@iitk.ac.in', role: 'admin' });
-    // SELECT ownership check — video belongs to user-a, not user-b
-    mockQuery.mockResolvedValueOnce({ rows: [{ uploaded_by: 'user-a' }] });
+  it('given a user in a different org, when deleting a video, then it returns 404 not 403', async () => {
+    const tokenOtherOrg = app.jwt.sign({ sub: 'user-b', email: 'b@other.org', role: 'admin', org_id: 'org-2' });
+    // SELECT org check — video belongs to org-1, caller is in org-2
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
 
-    // Act — user-B attempts to delete a video owned by user-A
     const res = await app.inject({
       method: 'DELETE',
       url: '/api/videos/550e8400-e29b-41d4-a716-446655440000',
-      headers: { authorization: `Bearer ${tokenB}` },
+      headers: { authorization: `Bearer ${tokenOtherOrg}` },
     });
 
-    // Assert
-    // FAILS: current DELETE query has no ownership check → returns 204
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
+  });
+
+  it('given a different user in the SAME org, when deleting a video, then it succeeds (org-wide management)', async () => {
+    const tokenSameOrg = app.jwt.sign({ sub: 'user-b', email: 'b@iitk.ac.in', role: 'admin', org_id: 'org-1' });
+    // SELECT org check — video belongs to org-1, same as the caller, even
+    // though uploaded_by would be a different user
+    mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
+    mockQuery.mockResolvedValueOnce({ rowCount: 1 });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/videos/550e8400-e29b-41d4-a716-446655440000',
+      headers: { authorization: `Bearer ${tokenSameOrg}` },
+    });
+
+    expect(res.statusCode).toBe(204);
   });
 });

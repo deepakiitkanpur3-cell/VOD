@@ -1,3 +1,5 @@
+-- Up Migration
+
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -5,10 +7,6 @@ CREATE TABLE IF NOT EXISTS users (
   email         VARCHAR(254) UNIQUE NOT NULL,
   password_hash TEXT         NOT NULL,
   role          VARCHAR(20)  NOT NULL DEFAULT 'admin',
-  username      VARCHAR(100) UNIQUE,
-  org_name      VARCHAR(200),
-  phone         VARCHAR(20),
-  logo_url      TEXT,
   created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
@@ -41,3 +39,10 @@ DROP TRIGGER IF EXISTS videos_updated_at ON videos;
 CREATE TRIGGER videos_updated_at
   BEFORE UPDATE ON videos
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Down Migration
+
+DROP TRIGGER IF EXISTS videos_updated_at ON videos;
+DROP FUNCTION IF EXISTS set_updated_at();
+DROP TABLE IF EXISTS videos;
+DROP TABLE IF EXISTS users;

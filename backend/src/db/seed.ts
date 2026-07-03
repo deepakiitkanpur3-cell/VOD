@@ -8,19 +8,28 @@ function daysAgo(n: number): string {
 }
 
 async function seed() {
+  const orgName = 'IIT Kanpur';
+  const { rows: existingOrg } = await db.query(
+    'SELECT id FROM organizations WHERE name = $1',
+    [orgName]
+  );
+  const orgId = existingOrg[0]?.id ?? (
+    await db.query('INSERT INTO organizations (name) VALUES ($1) RETURNING id', [orgName])
+  ).rows[0].id;
+
   const email = 'admin@iitk.ac.in';
   const password = 'iitk@vod2026';
   const hash = await bcrypt.hash(password, 12);
 
   const { rows: userRows } = await db.query(
-    `INSERT INTO users (email, password_hash, role)
-     VALUES ($1, $2, 'admin')
+    `INSERT INTO users (email, password_hash, role, org_id)
+     VALUES ($1, $2, 'admin', $3)
      ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash
      RETURNING id`,
-    [email, hash]
+    [email, hash, orgId]
   );
   const adminId = userRows[0].id;
-  console.log(`Seeded admin user: ${email} (id: ${adminId})`);
+  console.log(`Seeded admin user: ${email} (id: ${adminId}, org: ${orgName})`);
 
   const videos = [
     // ── Computer Science ─────────────────────────────────────────────────
@@ -60,13 +69,13 @@ async function seed() {
     await db.query(
       `INSERT INTO videos
          (title, course, department, description, language, status,
-          file_size_bytes, original_filename, uploaded_by, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`,
+          file_size_bytes, original_filename, uploaded_by, org_id, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
       [
         v.title, v.course, v.dept,
         '',
         v.lang, v.status,
-        v.size, v.file, adminId,
+        v.size, v.file, adminId, orgId,
         daysAgo(v.day),
       ]
     );

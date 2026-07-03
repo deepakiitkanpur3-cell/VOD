@@ -7,7 +7,8 @@ export async function analyticsRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
 
   // GET /api/analytics — existing library aggregates
-  app.get('/', async (_req, reply) => {
+  app.get('/', async (request, reply) => {
+    const orgId = request.user.org_id;
     const [summary, byStatus, byDepartment, uploadsByDay] = await Promise.all([
       db.query<{
         total: string; ready: string; transcoding: string;
@@ -21,21 +22,22 @@ export async function analyticsRoutes(app: FastifyInstance) {
           COALESCE(SUM(file_size_bytes), 0)                     AS storage_bytes,
           COUNT(DISTINCT department)                            AS dept_count
         FROM videos
-      `),
+        WHERE org_id = $1
+      `, [orgId]),
       db.query<{ status: string; count: string }>(`
-        SELECT status, COUNT(*) AS count FROM videos GROUP BY status ORDER BY count DESC
-      `),
+        SELECT status, COUNT(*) AS count FROM videos WHERE org_id = $1 GROUP BY status ORDER BY count DESC
+      `, [orgId]),
       db.query<{ department: string; count: string; storage_bytes: string }>(`
         SELECT department, COUNT(*) AS count,
                COALESCE(SUM(file_size_bytes), 0) AS storage_bytes
-        FROM videos GROUP BY department ORDER BY count DESC
-      `),
+        FROM videos WHERE org_id = $1 GROUP BY department ORDER BY count DESC
+      `, [orgId]),
       db.query<{ date: string; count: string }>(`
         SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
                COUNT(*) AS count
-        FROM videos WHERE created_at >= NOW() - INTERVAL '30 days'
+        FROM videos WHERE org_id = $1 AND created_at >= NOW() - INTERVAL '30 days'
         GROUP BY date ORDER BY date
-      `),
+      `, [orgId]),
     ]);
 
     const s = summary.rows[0];
@@ -58,7 +60,8 @@ export async function analyticsRoutes(app: FastifyInstance) {
 
   // GET /api/analytics/watch-time — weekly watch time + top 5 + most watched today
   // All queries filter to source = 'live' — real player pings only, never the seeded demo rows.
-  app.get('/watch-time', async (_req, reply) => {
+  app.get('/watch-time', async (request, reply) => {
+    const orgId = request.user.org_id;
     const [weekly, topVideos, todayTop] = await Promise.all([
       // Last 7 days filled with 0s for missing days
       db.query<{ day: string; date: string; minutes: string; views: string }>(`
@@ -70,12 +73,14 @@ export async function analyticsRoutes(app: FastifyInstance) {
           )::DATE AS date
         ),
         agg AS (
-          SELECT DATE_TRUNC('day', viewed_at)::DATE AS date,
-                 FLOOR(SUM(watch_duration_sec) / 60.0) AS minutes,
+          SELECT DATE_TRUNC('day', vv.viewed_at)::DATE AS date,
+                 FLOOR(SUM(vv.watch_duration_sec) / 60.0) AS minutes,
                  COUNT(*) AS views
-          FROM video_views
-          WHERE viewed_at >= NOW() - INTERVAL '7 days'
-            AND source = 'live'
+          FROM video_views vv
+          JOIN videos v ON v.id = vv.video_id
+          WHERE vv.viewed_at >= NOW() - INTERVAL '7 days'
+            AND vv.source = 'live'
+            AND v.org_id = $1
           GROUP BY 1
         )
         SELECT TO_CHAR(d.date, 'Dy') AS day,
@@ -84,7 +89,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
                COALESCE(a.views,   0) AS views
         FROM days d LEFT JOIN agg a ON a.date = d.date
         ORDER BY d.date
-      `),
+      `, [orgId]),
 
       // Top 5 by total watch minutes (last 7 days)
       db.query<{
@@ -98,10 +103,11 @@ export async function analyticsRoutes(app: FastifyInstance) {
         LEFT JOIN video_views vv ON vv.video_id = v.id
           AND vv.viewed_at >= NOW() - INTERVAL '7 days'
           AND vv.source = 'live'
+        WHERE v.org_id = $1
         GROUP BY v.id, v.title, v.course, v.department
         ORDER BY total_minutes DESC
         LIMIT 5
-      `),
+      `, [orgId]),
 
       // Most watched today (by view count)
       db.query<{
@@ -115,10 +121,11 @@ export async function analyticsRoutes(app: FastifyInstance) {
         LEFT JOIN video_views vv ON vv.video_id = v.id
           AND vv.viewed_at >= DATE_TRUNC('day', NOW())
           AND vv.source = 'live'
+        WHERE v.org_id = $1
         GROUP BY v.id, v.title, v.course, v.department
         ORDER BY view_count DESC
         LIMIT 1
-      `),
+      `, [orgId]),
     ]);
 
     return reply.send({
@@ -156,6 +163,15 @@ export async function analyticsRoutes(app: FastifyInstance) {
     if (!UUID_RE.test(videoId)) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
+
+    // Org-scoped existence check before running the aggregates below — without
+    // this, a foreign-org video ID would return a clean-but-empty analytics
+    // shape instead of a 404, which itself leaks "this ID exists somewhere."
+    const { rows: videoRows } = await db.query(
+      'SELECT id FROM videos WHERE id = $1 AND org_id = $2',
+      [videoId, req.user.org_id]
+    );
+    if (videoRows.length === 0) return reply.status(404).send({ error: 'Video not found' });
 
     const [weekly, total] = await Promise.all([
       db.query<{ day: string; minutes: string; views: string }>(`

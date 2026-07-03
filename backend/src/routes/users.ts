@@ -11,7 +11,8 @@ export async function userRoutes(app: FastifyInstance) {
       return reply.status(403).send({ error: 'Admin access required' });
     }
     const { rows } = await db.query(
-      'SELECT id, email, role, created_at FROM users ORDER BY created_at ASC'
+      'SELECT id, email, role, created_at FROM users WHERE org_id = $1 ORDER BY created_at ASC',
+      [request.user.org_id]
     );
     return reply.send(rows);
   });
@@ -49,11 +50,13 @@ export async function userRoutes(app: FastifyInstance) {
       }
 
       const password_hash = await bcrypt.hash(password, 12);
+      // Joins the inviter's own org — this is the "add a teammate" path,
+      // distinct from self-registration's "create a new org" path.
       const { rows } = await db.query(
-        `INSERT INTO users (email, password_hash, role)
-         VALUES ($1, $2, $3)
+        `INSERT INTO users (email, password_hash, role, org_id)
+         VALUES ($1, $2, $3, $4)
          RETURNING id, email, role, created_at`,
-        [normalizedEmail, password_hash, role]
+        [normalizedEmail, password_hash, role, request.user.org_id]
       );
 
       return reply.status(201).send(rows[0]);
