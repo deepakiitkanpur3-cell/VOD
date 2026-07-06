@@ -22,10 +22,7 @@ const mockVideos = [
   {
     id: "vid-1",
     title: "Introduction to Algorithms",
-    course: "CS101",
-    department: "Computer Science",
     description: "Intro lecture",
-    language: "English",
     status: "ready" as const,
     file_size_bytes: 104857600,
     original_filename: "algo.mp4",
@@ -70,12 +67,11 @@ describe("DashboardPage", () => {
     expect(screen.getByText("Storage Used")).toBeInTheDocument();
   });
 
-  it("renders the video grid with course and status visible after loading", async () => {
+  it("renders the video grid with title and status visible after loading", async () => {
     await renderPage();
     await waitFor(() =>
       expect(screen.getByText("Introduction to Algorithms")).toBeInTheDocument()
     );
-    expect(screen.getByText("CS101")).toBeInTheDocument();
     // "Ready" appears in the stat card label and the video status badge
     expect(screen.getAllByText(/^ready$/i).length).toBeGreaterThan(0);
   });
@@ -87,7 +83,6 @@ describe("DashboardPage", () => {
         screen.getByText("Introduction to Algorithms")
       ).toBeInTheDocument()
     );
-    expect(screen.getByText("CS101")).toBeInTheDocument();
   });
 
   it("redirects to /login when no token is present", async () => {

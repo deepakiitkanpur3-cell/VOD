@@ -34,9 +34,9 @@ describe('/api/analytics org scoping', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('GET /api/analytics scopes all four aggregate queries to the caller\'s org_id', async () => {
+  it('GET /api/analytics scopes all three aggregate queries to the caller\'s org_id', async () => {
     mockQuery.mockResolvedValue({
-      rows: [{ total: '0', ready: '0', transcoding: '0', pending: '0', storage_bytes: '0', dept_count: '0' }],
+      rows: [{ total: '0', ready: '0', transcoding: '0', pending: '0', storage_bytes: '0' }],
     } as never);
 
     const res = await app.inject({
@@ -46,7 +46,7 @@ describe('/api/analytics org scoping', () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(mockQuery).toHaveBeenCalledTimes(4);
+    expect(mockQuery).toHaveBeenCalledTimes(3);
     for (const call of mockQuery.mock.calls) {
       expect(call[0]).toEqual(expect.stringContaining('org_id'));
       expect(call[1]).toEqual([ORG_ID]);

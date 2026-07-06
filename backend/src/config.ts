@@ -13,5 +13,6 @@ export const config = {
   },
   uploadDir: process.env.UPLOAD_DIR ?? './uploads',
   maxFileSizeBytes: 10 * 1024 * 1024 * 1024, // 10 GB
+  maxThumbnailSizeBytes: 5 * 1024 * 1024, // 5 MB
   frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:3000',
 };

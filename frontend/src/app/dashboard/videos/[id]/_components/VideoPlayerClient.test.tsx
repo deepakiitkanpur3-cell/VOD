@@ -9,10 +9,7 @@ jest.mock('next/navigation', () => ({
 const base: Video = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   title: 'Intro to Algorithms',
-  course: 'CS101',
-  department: 'Computer Science',
   description: 'First lecture',
-  language: 'English',
   status: 'pending',
   file_path: null,
   file_size_bytes: null,
@@ -61,9 +58,4 @@ describe('VideoPlayerClient', () => {
     expect(screen.getByText('First lecture')).toBeInTheDocument();
   });
 
-  it('shows course and department metadata when status is ready', () => {
-    render(<VideoPlayerClient video={{ ...base, status: 'ready' }} streamToken="test-token" />);
-    expect(screen.getByText(/cs101/i)).toBeInTheDocument();
-    expect(screen.getByText(/computer science/i)).toBeInTheDocument();
-  });
 });

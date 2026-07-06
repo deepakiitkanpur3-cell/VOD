@@ -9,28 +9,22 @@ export async function analyticsRoutes(app: FastifyInstance) {
   // GET /api/analytics — existing library aggregates
   app.get('/', async (request, reply) => {
     const orgId = request.user.org_id;
-    const [summary, byStatus, byDepartment, uploadsByDay] = await Promise.all([
+    const [summary, byStatus, uploadsByDay] = await Promise.all([
       db.query<{
         total: string; ready: string; transcoding: string;
-        pending: string; storage_bytes: string; dept_count: string;
+        pending: string; storage_bytes: string;
       }>(`
         SELECT
           COUNT(*)                                               AS total,
           COUNT(*) FILTER (WHERE status = 'ready')              AS ready,
           COUNT(*) FILTER (WHERE status = 'transcoding')        AS transcoding,
           COUNT(*) FILTER (WHERE status = 'pending')            AS pending,
-          COALESCE(SUM(file_size_bytes), 0)                     AS storage_bytes,
-          COUNT(DISTINCT department)                            AS dept_count
+          COALESCE(SUM(file_size_bytes), 0)                     AS storage_bytes
         FROM videos
         WHERE org_id = $1
       `, [orgId]),
       db.query<{ status: string; count: string }>(`
         SELECT status, COUNT(*) AS count FROM videos WHERE org_id = $1 GROUP BY status ORDER BY count DESC
-      `, [orgId]),
-      db.query<{ department: string; count: string; storage_bytes: string }>(`
-        SELECT department, COUNT(*) AS count,
-               COALESCE(SUM(file_size_bytes), 0) AS storage_bytes
-        FROM videos WHERE org_id = $1 GROUP BY department ORDER BY count DESC
       `, [orgId]),
       db.query<{ date: string; count: string }>(`
         SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
@@ -48,12 +42,8 @@ export async function analyticsRoutes(app: FastifyInstance) {
         transcodingCount: Number(s.transcoding),
         pendingCount:     Number(s.pending),
         storageBytes:     Number(s.storage_bytes),
-        departmentCount:  Number(s.dept_count),
       },
       byStatus:     byStatus.rows.map((r) => ({ status: r.status, count: Number(r.count) })),
-      byDepartment: byDepartment.rows.map((r) => ({
-        department: r.department, count: Number(r.count), storageBytes: Number(r.storage_bytes),
-      })),
       uploadsByDay: uploadsByDay.rows.map((r) => ({ date: r.date, count: Number(r.count) })),
     });
   });
@@ -93,10 +83,10 @@ export async function analyticsRoutes(app: FastifyInstance) {
 
       // Top 5 by total watch minutes (last 7 days)
       db.query<{
-        id: string; title: string; course: string; department: string;
+        id: string; title: string; thumbnail_path: string | null;
         total_minutes: string; view_count: string;
       }>(`
-        SELECT v.id, v.title, v.course, v.department,
+        SELECT v.id, v.title, v.thumbnail_path,
                FLOOR(COALESCE(SUM(vv.watch_duration_sec), 0) / 60.0) AS total_minutes,
                COUNT(vv.id) AS view_count
         FROM videos v
@@ -104,17 +94,17 @@ export async function analyticsRoutes(app: FastifyInstance) {
           AND vv.viewed_at >= NOW() - INTERVAL '7 days'
           AND vv.source = 'live'
         WHERE v.org_id = $1
-        GROUP BY v.id, v.title, v.course, v.department
+        GROUP BY v.id, v.title, v.thumbnail_path
         ORDER BY total_minutes DESC
         LIMIT 5
       `, [orgId]),
 
       // Most watched today (by view count)
       db.query<{
-        id: string; title: string; course: string; department: string;
+        id: string; title: string; thumbnail_path: string | null;
         total_minutes: string; view_count: string;
       }>(`
-        SELECT v.id, v.title, v.course, v.department,
+        SELECT v.id, v.title, v.thumbnail_path,
                FLOOR(COALESCE(SUM(vv.watch_duration_sec), 0) / 60.0) AS total_minutes,
                COUNT(vv.id) AS view_count
         FROM videos v
@@ -122,7 +112,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
           AND vv.viewed_at >= DATE_TRUNC('day', NOW())
           AND vv.source = 'live'
         WHERE v.org_id = $1
-        GROUP BY v.id, v.title, v.course, v.department
+        GROUP BY v.id, v.title, v.thumbnail_path
         ORDER BY view_count DESC
         LIMIT 1
       `, [orgId]),
@@ -135,21 +125,19 @@ export async function analyticsRoutes(app: FastifyInstance) {
         views:   Number(r.views),
       })),
       topVideos: topVideos.rows.map((r) => ({
-        id:           r.id,
-        title:        r.title,
-        course:       r.course,
-        department:   r.department,
-        totalMinutes: Number(r.total_minutes),
-        viewCount:    Number(r.view_count),
+        id:            r.id,
+        title:         r.title,
+        thumbnailPath: r.thumbnail_path,
+        totalMinutes:  Number(r.total_minutes),
+        viewCount:     Number(r.view_count),
       })),
       mostWatchedToday: todayTop.rows[0]
         ? {
-            id:           todayTop.rows[0].id,
-            title:        todayTop.rows[0].title,
-            course:       todayTop.rows[0].course,
-            department:   todayTop.rows[0].department,
-            totalMinutes: Number(todayTop.rows[0].total_minutes),
-            viewCount:    Number(todayTop.rows[0].view_count),
+            id:            todayTop.rows[0].id,
+            title:         todayTop.rows[0].title,
+            thumbnailPath: todayTop.rows[0].thumbnail_path,
+            totalMinutes:  Number(todayTop.rows[0].total_minutes),
+            viewCount:     Number(todayTop.rows[0].view_count),
           }
         : null,
     });

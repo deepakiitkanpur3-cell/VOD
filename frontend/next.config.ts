@@ -28,7 +28,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
       `media-src 'self' blob: ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
-      "img-src 'self' data: blob:",
+      `img-src 'self' data: blob: ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
       `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'}`,
       "frame-ancestors 'none'",
     ].join("; "),

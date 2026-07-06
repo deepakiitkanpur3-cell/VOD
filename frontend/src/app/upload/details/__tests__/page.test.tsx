@@ -18,10 +18,7 @@ jest.mock("@/lib/api", () => ({
 const mockCreatedVideo = {
   id: "video-123",
   title: "Algo Lecture 1",
-  course: "CS101",
-  department: "Computer Science",
   description: "",
-  language: "English",
   status: "pending" as const,
   file_size_bytes: null,
   original_filename: null,
@@ -49,14 +46,9 @@ describe("UploadDetailsPage — Step 1", () => {
     expect(
       screen.getByPlaceholderText(/introduction to algorithms/i)
     ).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/cs101/i)).toBeInTheDocument();
-    expect(
-      screen.getByPlaceholderText(/computer science/i)
-    ).toBeInTheDocument();
     expect(
       screen.getByPlaceholderText(/brief description/i)
     ).toBeInTheDocument();
-    expect(screen.getByRole("combobox")).toBeInTheDocument();
   });
 
   it("renders the Next button", () => {
@@ -66,33 +58,22 @@ describe("UploadDetailsPage — Step 1", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows validation errors when Next is clicked with empty required fields", async () => {
+  it("shows a validation error when Next is clicked with an empty title", async () => {
     const user = userEvent.setup();
     render(<UploadDetailsPage />);
     await user.click(screen.getByRole("button", { name: /next/i }));
     expect(
       await screen.findByText(/title is required/i)
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/course code is required/i)
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/department is required/i)
-    ).toBeInTheDocument();
     expect(mockPush).not.toHaveBeenCalled();
   });
 
-  it("does not show errors when all required fields are filled", async () => {
+  it("does not show errors when the title is filled", async () => {
     const user = userEvent.setup();
     render(<UploadDetailsPage />);
     await user.type(
       screen.getByPlaceholderText(/introduction to algorithms/i),
       "Algo Lecture 1"
-    );
-    await user.type(screen.getByPlaceholderText(/cs101/i), "CS101");
-    await user.type(
-      screen.getByPlaceholderText(/computer science/i),
-      "Computer Science"
     );
     await user.click(screen.getByRole("button", { name: /next/i }));
     await waitFor(() =>
@@ -100,17 +81,12 @@ describe("UploadDetailsPage — Step 1", () => {
     );
   });
 
-  it("calls api.createVideo with trimmed and uppercased values", async () => {
+  it("calls api.createVideo with trimmed values", async () => {
     const user = userEvent.setup();
     render(<UploadDetailsPage />);
     await user.type(
       screen.getByPlaceholderText(/introduction to algorithms/i),
       "  Algo Lecture 1  "
-    );
-    await user.type(screen.getByPlaceholderText(/cs101/i), "cs101");
-    await user.type(
-      screen.getByPlaceholderText(/computer science/i),
-      "  Computer Science  "
     );
     await user.click(screen.getByRole("button", { name: /next/i }));
 
@@ -118,8 +94,6 @@ describe("UploadDetailsPage — Step 1", () => {
       expect(api.createVideo as jest.Mock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Algo Lecture 1",
-          course: "CS101",
-          department: "Computer Science",
         })
       )
     );
@@ -133,11 +107,6 @@ describe("UploadDetailsPage — Step 1", () => {
       screen.getByPlaceholderText(/introduction to algorithms/i),
       "Algo Lecture 1"
     );
-    await user.type(screen.getByPlaceholderText(/cs101/i), "cs101");
-    await user.type(
-      screen.getByPlaceholderText(/computer science/i),
-      "Computer Science"
-    );
     await user.click(screen.getByRole("button", { name: /next/i }));
 
     await waitFor(() =>
@@ -149,7 +118,6 @@ describe("UploadDetailsPage — Step 1", () => {
     );
     expect(stored.id).toBe("video-123");
     expect(stored.title).toBe("Algo Lecture 1");
-    expect(stored.course).toBe("CS101");
   });
 
   it("shows an API error alert when createVideo fails", async () => {
@@ -162,11 +130,6 @@ describe("UploadDetailsPage — Step 1", () => {
     await user.type(
       screen.getByPlaceholderText(/introduction to algorithms/i),
       "Algo Lecture 1"
-    );
-    await user.type(screen.getByPlaceholderText(/cs101/i), "CS101");
-    await user.type(
-      screen.getByPlaceholderText(/computer science/i),
-      "Computer Science"
     );
     await user.click(screen.getByRole("button", { name: /next/i }));
 

@@ -259,7 +259,7 @@ describe('Security Regression Suite', () => {
       method: 'POST',
       url: '/api/videos',
       headers: { authorization: `Bearer ${authToken}` },
-      payload: { title: xssTitle, course: 'CS101', department: 'Computer Science' },
+      payload: { title: xssTitle },
     });
 
     // Assert — schema pattern rejects HTML chars; no INSERT reaches the DB

@@ -14,10 +14,9 @@ export function StatCards({ videos }: { videos: Video[] }) {
   // string by the pg driver to avoid JS number-precision loss — so Number() it
   // explicitly, or `+` silently string-concatenates instead of summing.
   const storage    = videos.reduce((s, v) => s + Number(v.file_size_bytes ?? 0), 0);
-  const depts      = new Set(videos.map(v => v.department)).size;
 
   const cards = [
-    { label: 'Total Videos',  value: total,              sub: `${depts} department${depts !== 1 ? 's' : ''}`, color: 'bg-indigo-50 text-indigo-700' },
+    { label: 'Total Videos',  value: total,              sub: 'in your library',                                color: 'bg-indigo-50 text-indigo-700' },
     { label: 'Ready',         value: ready,              sub: 'available to stream',                           color: 'bg-emerald-50 text-emerald-700' },
     { label: 'Storage Used',  value: formatBytes(storage), sub: 'across all videos',                          color: 'bg-slate-50 text-slate-700' },
   ] as const;

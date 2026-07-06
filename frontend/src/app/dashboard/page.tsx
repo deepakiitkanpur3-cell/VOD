@@ -45,7 +45,7 @@ export default async function DashboardPage() {
       <h2 className="text-base font-semibold text-slate-800 mb-4">Video Library</h2>
 
       {/* VideoGrid is a Client Component — handles search/filter state in the browser */}
-      <VideoGrid videos={videos} errorMessage={fetchError} />
+      <VideoGrid videos={videos} errorMessage={fetchError} token={token.value} />
     </div>
   );
 }

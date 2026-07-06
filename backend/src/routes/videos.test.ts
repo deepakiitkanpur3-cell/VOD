@@ -2,6 +2,9 @@ import { buildApp } from '../app';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
 import bcrypt from 'bcryptjs';
+import { writeFileSync, unlinkSync, mkdtempSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
 
 jest.mock('../db/client', () => ({
   db: { query: jest.fn() },
@@ -37,10 +40,7 @@ const OTHER_ORG_ID = 'org-2';
 const VIDEO_STUB = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   title: 'Intro to Algorithms',
-  course: 'CS101',
-  department: 'Computer Science',
   description: 'First lecture',
-  language: 'English',
   status: 'pending',
   file_path: null,
   file_size_bytes: null,
@@ -194,33 +194,11 @@ describe('/api/videos routes', () => {
       headers: { authorization: `Bearer ${authToken}` },
       payload: {
         title: 'Intro to Algorithms',
-        course: 'cs101',
-        department: 'Computer Science',
       },
     });
 
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ title: 'Intro to Algorithms' });
-  });
-
-  it('uppercases the course code on insert', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [VIDEO_STUB] } as never);
-
-    await app.inject({
-      method: 'POST',
-      url: '/api/videos',
-      headers: { authorization: `Bearer ${authToken}` },
-      payload: {
-        title: 'Lecture',
-        course: 'cs101',
-        department: 'CS',
-      },
-    });
-
-    expect(mockQuery).toHaveBeenCalledWith(
-      expect.stringContaining('INSERT INTO videos'),
-      expect.arrayContaining(['CS101'])
-    );
   });
 
   it('stamps new videos with the caller\'s org_id', async () => {
@@ -230,7 +208,7 @@ describe('/api/videos routes', () => {
       method: 'POST',
       url: '/api/videos',
       headers: { authorization: `Bearer ${authToken}` },
-      payload: { title: 'Lecture', course: 'CS101', department: 'CS' },
+      payload: { title: 'Lecture' },
     });
 
     expect(mockQuery).toHaveBeenCalledWith(
@@ -244,29 +222,7 @@ describe('/api/videos routes', () => {
       method: 'POST',
       url: '/api/videos',
       headers: { authorization: `Bearer ${authToken}` },
-      payload: { course: 'CS101', department: 'CS' },
-    });
-
-    expect(res.statusCode).toBe(400);
-  });
-
-  it('returns 400 when course is missing', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/videos',
-      headers: { authorization: `Bearer ${authToken}` },
-      payload: { title: 'Lecture', department: 'CS' },
-    });
-
-    expect(res.statusCode).toBe(400);
-  });
-
-  it('returns 400 when department is missing', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/videos',
-      headers: { authorization: `Bearer ${authToken}` },
-      payload: { title: 'Lecture', course: 'CS101' },
+      payload: {},
     });
 
     expect(res.statusCode).toBe(400);
@@ -276,7 +232,7 @@ describe('/api/videos routes', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/videos',
-      payload: { title: 'Lecture', course: 'CS101', department: 'CS' },
+      payload: { title: 'Lecture' },
     });
     expect(res.statusCode).toBe(401);
   });
@@ -357,22 +313,6 @@ describe('/api/videos routes', () => {
       headers: { authorization: `Bearer ${authToken}` },
       payload: {
         title: '<script>alert(1)</script>',
-        course: 'CS101',
-        department: 'CSE',
-      },
-    });
-    expect(res.statusCode).toBe(400);
-  });
-
-  it('returns 400 when department contains HTML characters', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/videos',
-      headers: { authorization: `Bearer ${authToken}` },
-      payload: {
-        title: 'Safe Title',
-        course: 'CS101',
-        department: '<b>CSE</b>',
       },
     });
     expect(res.statusCode).toBe(400);
@@ -577,5 +517,80 @@ describe('/api/videos routes', () => {
     expect(res.statusCode).toBe(204);
     // Only the org-check SELECT ran — no INSERT INTO video_views
     expect(mockQuery).toHaveBeenCalledTimes(1);
+  });
+
+  // ─── GET /api/videos/:id/thumbnail ───────────────────────────────────────
+
+  describe('GET /api/videos/:id/thumbnail', () => {
+    let tmpDir: string;
+    let thumbPath: string;
+
+    beforeAll(() => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'vod-thumb-test-'));
+      thumbPath = join(tmpDir, 'thumb.jpg');
+      writeFileSync(thumbPath, Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]));
+    });
+
+    afterAll(() => {
+      unlinkSync(thumbPath);
+    });
+
+    it('returns 400 for an invalid UUID', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/videos/not-a-uuid/thumbnail',
+        headers: { Cookie: `vod_token=${authToken}` },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 401 with no cookie and no token', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+      });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('returns 404 when the video has no thumbnail', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ thumbnail_path: null }] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { Cookie: `vod_token=${authToken}` },
+      });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('returns 404 when the video is in another org', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] } as never); // org filter in WHERE excludes it
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { Cookie: `vod_token=${authToken}` },
+      });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('serves the thumbnail with the correct Content-Type when authenticated via cookie', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ thumbnail_path: thumbPath }] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { Cookie: `vod_token=${authToken}` },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toBe('image/jpeg');
+      expect(res.headers['cross-origin-resource-policy']).toBe('cross-origin');
+    });
+
+    it('serves the thumbnail when authenticated via ?token= query param', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ thumbnail_path: thumbPath }] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail?token=${authToken}`,
+      });
+      expect(res.statusCode).toBe(200);
+    });
   });
 });

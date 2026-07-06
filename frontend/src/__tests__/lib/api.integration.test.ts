@@ -37,10 +37,7 @@ const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 const VIDEO_FIXTURE: Video = {
   id: 'vid-1',
   title: 'Intro to Algorithms',
-  course: 'CS101',
-  department: 'Computer Science',
   description: 'First lecture',
-  language: 'English',
   status: 'ready',
   file_size_bytes: 104857600,
   original_filename: 'algo.mp4',
@@ -169,7 +166,6 @@ describe('api.getVideos()', () => {
       expect(videos[0]).toMatchObject<Partial<Video>>({
         id: 'vid-1',
         title: 'Intro to Algorithms',
-        course: 'CS101',
         status: 'ready',
       });
     }

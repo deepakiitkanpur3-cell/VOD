@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useCallback, DragEvent, ChangeEvent } from
 import { useRouter } from 'next/navigation';
 import {
   Upload, FileVideo, CheckCircle2, X, ChevronLeft,
-  HardDrive, ArrowRight, WifiOff, RotateCcw,
+  HardDrive, ArrowRight, WifiOff, RotateCcw, Image as ImageIcon, AlertTriangle,
 } from 'lucide-react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
@@ -37,13 +37,24 @@ type Stage = 'idle' | 'selected' | 'uploading' | 'paused' | 'resuming' | 'proces
 const ALLOWED_MIME_TYPES  = new Set(['video/mp4', 'video/quicktime', 'video/x-matroska', 'video/webm']);
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 * 1024;
 
-interface PendingVideo { id: string; title: string; course: string; department: string; language: string; }
+const ALLOWED_THUMBNAIL_MIME_TYPES  = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_THUMBNAIL_SIZE_BYTES = 5 * 1024 * 1024;
+
+type ThumbnailStatus = 'idle' | 'uploading' | 'done' | 'error';
+
+interface PendingVideo { id: string; title: string; }
 interface ActiveUpload { uploadId: string; videoId: string; totalChunks: number; fileName: string; }
 interface ResumeInfo   { uploadId: string; startChunk: number; totalChunks: number; }
 
 function validateFile(f: File): string | null {
   if (!ALLOWED_MIME_TYPES.has(f.type)) return `File type "${f.type || 'unknown'}" is not allowed. Use MP4, MOV, MKV, or WebM.`;
   if (f.size > MAX_FILE_SIZE_BYTES) return `File exceeds the 10 GB limit (${(f.size / 1024 / 1024 / 1024).toFixed(2)} GB).`;
+  return null;
+}
+
+function validateThumbnail(f: File): string | null {
+  if (!ALLOWED_THUMBNAIL_MIME_TYPES.has(f.type)) return `Image type "${f.type || 'unknown'}" is not allowed. Use JPEG, PNG, or WebP.`;
+  if (f.size > MAX_THUMBNAIL_SIZE_BYTES) return `Thumbnail exceeds the 5 MB limit (${(f.size / 1024 / 1024).toFixed(1)} MB).`;
   return null;
 }
 
@@ -80,6 +91,7 @@ function Stepper() {
 export default function UploadFileClient() {
   const router   = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const thumbnailInputRef = useRef<HTMLInputElement>(null);
 
   // ── Refs (survive re-renders, safe to read in event handlers) ─────────────
   const isMountedRef       = useRef(true);
@@ -102,6 +114,10 @@ export default function UploadFileClient() {
   const [resumeInfo, setResumeInfo]         = useState<ResumeInfo | null>(null);
   const [fileError, setFileError]           = useState<string | null>(null);
   const [uploadError, setUploadError]       = useState<string | null>(null);
+  const [thumbnailFile, setThumbnailFile]           = useState<File | null>(null);
+  const [thumbnailPreviewUrl, setThumbnailPreviewUrl] = useState<string | null>(null);
+  const [thumbnailError, setThumbnailError]         = useState<string | null>(null);
+  const [thumbnailStatus, setThumbnailStatus]       = useState<ThumbnailStatus>('idle');
 
   // Keeps stageRef in sync with the stage state
   function updateStage(s: Stage) {
@@ -280,10 +296,61 @@ export default function UploadFileClient() {
     if (inputRef.current) inputRef.current.value = '';
   }
 
+  // ── Thumbnail selection (optional) ────────────────────────────────────────
+  function pickThumbnail(f: File) {
+    const err = validateThumbnail(f);
+    if (err) { setThumbnailError(err); return; }
+    setThumbnailError(null);
+    setThumbnailStatus('idle');
+    setThumbnailFile(f);
+    setThumbnailPreviewUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(f);
+    });
+  }
+
+  function handleThumbnailChange(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    if (f) pickThumbnail(f);
+  }
+
+  function clearThumbnail() {
+    setThumbnailFile(null);
+    setThumbnailError(null);
+    setThumbnailStatus('idle');
+    setThumbnailPreviewUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (thumbnailInputRef.current) thumbnailInputRef.current.value = '';
+  }
+
+  // Revoke the object URL on unmount to avoid leaking memory
+  useEffect(() => {
+    return () => {
+      if (thumbnailPreviewUrl) URL.revokeObjectURL(thumbnailPreviewUrl);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Best-effort — a failed thumbnail upload must never block or fail the
+  // video upload it accompanies, so this is fire-and-forget from the caller.
+  async function uploadThumbnailBestEffort() {
+    if (!thumbnailFile || !pending || thumbnailStatus === 'done') return;
+    setThumbnailStatus('uploading');
+    try {
+      await api.uploadThumbnail(pending.id, thumbnailFile);
+      if (isMountedRef.current) setThumbnailStatus('done');
+    } catch {
+      if (isMountedRef.current) setThumbnailStatus('error');
+    }
+  }
+
   // ── Upload start ──────────────────────────────────────────────────────────
   async function handleUpload() {
     if (!file || !pending) return;
     setUploadError(null);
+    uploadThumbnailBestEffort();
 
     if (resumeInfo) {
       // Resume from first missing chunk
@@ -426,7 +493,6 @@ export default function UploadFileClient() {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-indigo-900 truncate">{pending.title}</p>
-            <p className="text-xs text-indigo-500 mt-0.5">{pending.course} · {pending.department} · {pending.language}</p>
           </div>
         </div>
       )}
@@ -505,6 +571,53 @@ export default function UploadFileClient() {
                 <span className="text-xs text-slate-400">· up to 10 GB</span>
               </div>
             </>
+          )}
+        </div>
+
+        {/* Thumbnail picker (optional) */}
+        <div className="flex items-center gap-4 rounded-xl border border-slate-200 p-4">
+          <div
+            onClick={() => !isUploading && !isPaused && thumbnailInputRef.current?.click()}
+            className={`w-16 h-16 rounded-lg overflow-hidden shrink-0 flex items-center justify-center bg-slate-50 border border-slate-200 ${
+              isUploading || isPaused ? 'cursor-default' : 'cursor-pointer hover:border-indigo-300'
+            }`}
+          >
+            {thumbnailPreviewUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={thumbnailPreviewUrl} alt="Thumbnail preview" className="w-full h-full object-cover" />
+            ) : (
+              <ImageIcon className="w-6 h-6 text-slate-300" />
+            )}
+          </div>
+          <input
+            ref={thumbnailInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={handleThumbnailChange}
+          />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-slate-700">Thumbnail <span className="text-slate-400 font-normal">(optional)</span></p>
+            {thumbnailFile ? (
+              <p className="text-xs text-slate-400 truncate mt-0.5">
+                {thumbnailFile.name}
+                {thumbnailStatus === 'uploading' && ' · uploading…'}
+                {thumbnailStatus === 'done' && ' · uploaded'}
+                {thumbnailStatus === 'error' && ' · upload failed, video will upload without it'}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-400 mt-0.5">JPEG, PNG, or WebP · up to 5 MB</p>
+            )}
+            {thumbnailError && (
+              <p role="alert" className="text-xs text-red-600 mt-1 flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3 shrink-0" /> {thumbnailError}
+              </p>
+            )}
+          </div>
+          {thumbnailFile && !isUploading && !isPaused && (
+            <button onClick={clearThumbnail} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors shrink-0">
+              <X className="w-4 h-4" />
+            </button>
           )}
         </div>
 

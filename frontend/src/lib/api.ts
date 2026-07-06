@@ -3,14 +3,12 @@ const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 export interface Video {
   id: string;
   title: string;
-  course: string;
-  department: string;
   description: string;
-  language: string;
   status: 'pending' | 'transcoding' | 'ready' | 'error';
   file_path?: string | null;
   file_size_bytes: number | null;
   original_filename: string | null;
+  thumbnail_path?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -46,8 +44,7 @@ export interface WatchTimeDay {
 export interface TopVideo {
   id: string;
   title: string;
-  course: string;
-  department: string;
+  thumbnailPath?: string | null;
   totalMinutes: number;
   viewCount: number;
 }
@@ -65,10 +62,8 @@ export interface Analytics {
     transcodingCount: number;
     pendingCount: number;
     storageBytes: number;
-    departmentCount: number;
   };
   byStatus: { status: string; count: number }[];
-  byDepartment: { department: string; count: number; storageBytes: number }[];
   uploadsByDay: { date: string; count: number }[];
 }
 
@@ -122,10 +117,7 @@ export const api = {
 
   async createVideo(payload: {
     title: string;
-    course: string;
-    department: string;
     description?: string;
-    language?: string;
   }): Promise<Video> {
     const res = await fetch(`${BASE}/api/videos`, {
       method: 'POST',
@@ -157,10 +149,7 @@ export const api = {
 
   async updateVideo(id: string, payload: {
     title?: string;
-    course?: string;
-    department?: string;
     description?: string;
-    language?: string;
   }): Promise<Video> {
     const res = await fetch(`${BASE}/api/videos/${id}`, {
       method: 'PATCH',
@@ -169,6 +158,26 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return handleResponse<Video>(res);
+  },
+
+  async uploadThumbnail(id: string, file: File): Promise<void> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${BASE}/api/videos/${id}/thumbnail`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    }
+  },
+
+  thumbnailUrl(id: string, token?: string): string {
+    return token
+      ? `${BASE}/api/videos/${id}/thumbnail?token=${encodeURIComponent(token)}`
+      : `${BASE}/api/videos/${id}/thumbnail`;
   },
 
   async deleteVideo(id: string): Promise<void> {

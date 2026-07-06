@@ -3,12 +3,19 @@ import { createReadStream, statSync } from 'fs';
 import { extname } from 'path';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
+import { writeAuditLog } from '../lib/audit';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.mkv': 'video/x-matroska',
   '.webm': 'video/webm',
+};
+
+const THUMBNAIL_MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -58,10 +65,7 @@ export async function videoRoutes(app: FastifyInstance) {
   app.post<{
     Body: {
       title: string;
-      course: string;
-      department: string;
       description?: string;
-      language?: string;
     };
   }>(
     '/',
@@ -69,14 +73,11 @@ export async function videoRoutes(app: FastifyInstance) {
       schema: {
         body: {
           type: 'object',
-          required: ['title', 'course', 'department'],
+          required: ['title'],
           additionalProperties: false,
           properties: {
             title:       { type: 'string', minLength: 1, maxLength: 200,  pattern: NO_HTML },
-            course:      { type: 'string', minLength: 1, maxLength: 20,   pattern: NO_HTML },
-            department:  { type: 'string', minLength: 1, maxLength: 100,  pattern: NO_HTML },
             description: { type: 'string',               maxLength: 2000, pattern: NO_HTML },
-            language:    { type: 'string', minLength: 1, maxLength: 30,   pattern: NO_HTML },
           },
         },
       },
@@ -84,22 +85,16 @@ export async function videoRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const {
         title,
-        course,
-        department,
         description = '',
-        language = 'English',
       } = request.body;
 
       const { rows } = await db.query(
-        `INSERT INTO videos (title, course, department, description, language, uploaded_by, org_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO videos (title, description, uploaded_by, org_id)
+         VALUES ($1, $2, $3, $4)
          RETURNING *`,
         [
           title.trim(),
-          course.trim().toUpperCase(),
-          department.trim(),
           description.trim(),
-          language.trim(),
           request.user.sub,
           request.user.org_id,
         ]
@@ -114,10 +109,7 @@ export async function videoRoutes(app: FastifyInstance) {
     Params: { id: string };
     Body: {
       title?: string;
-      course?: string;
-      department?: string;
       description?: string;
-      language?: string;
     };
   }>(
     '/:id',
@@ -129,10 +121,7 @@ export async function videoRoutes(app: FastifyInstance) {
           additionalProperties: false,
           properties: {
             title:       { type: 'string', minLength: 1, maxLength: 200,  pattern: NO_HTML },
-            course:      { type: 'string', minLength: 1, maxLength: 20,   pattern: NO_HTML },
-            department:  { type: 'string', minLength: 1, maxLength: 100,  pattern: NO_HTML },
             description: { type: 'string',               maxLength: 2000, pattern: NO_HTML },
-            language:    { type: 'string', minLength: 1, maxLength: 30,   pattern: NO_HTML },
           },
         },
       },
@@ -159,10 +148,7 @@ export async function videoRoutes(app: FastifyInstance) {
       let idx = 1;
 
       if (body.title !== undefined)       { fields.push(`title = $${idx++}`);       values.push(body.title.trim()); }
-      if (body.course !== undefined)      { fields.push(`course = $${idx++}`);      values.push(body.course.trim().toUpperCase()); }
-      if (body.department !== undefined)  { fields.push(`department = $${idx++}`);  values.push(body.department.trim()); }
       if (body.description !== undefined) { fields.push(`description = $${idx++}`); values.push(body.description.trim()); }
-      if (body.language !== undefined)    { fields.push(`language = $${idx++}`);    values.push(body.language.trim()); }
 
       fields.push('updated_at = NOW()');
       values.push(request.params.id);
@@ -187,10 +173,36 @@ export async function videoRoutes(app: FastifyInstance) {
       'SELECT org_id FROM videos WHERE id = $1',
       [request.params.id]
     );
-    if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
+    if (rows.length === 0) {
+      return reply.status(404).send({ error: 'Video not found' });
+    }
+    if (rows[0].org_id !== request.user.org_id) {
+      // Genuinely exists, just not in the caller's org — worth an audit trail
+      // entry (unlike the plain "doesn't exist at all" case above, which is
+      // just noise). Logged under the resource's actual org, not the caller's.
+      writeAuditLog({
+        orgId:        rows[0].org_id,
+        actorId:      request.user.sub,
+        action:       'video.delete.denied_cross_org',
+        resourceType: 'video',
+        resourceId:   request.params.id,
+        ip:           request.ip,
+        userAgent:    request.headers['user-agent'],
+      }).catch((err) => request.log.error({ err }, 'audit log write failed (video.delete.denied_cross_org)'));
       return reply.status(404).send({ error: 'Video not found' });
     }
     await db.query('DELETE FROM videos WHERE id = $1', [request.params.id]);
+    // Best-effort: an audit write failure shouldn't block a delete the caller
+    // is authorized to make — logged with context above/below instead.
+    writeAuditLog({
+      orgId:        request.user.org_id,
+      actorId:      request.user.sub,
+      action:       'video.delete',
+      resourceType: 'video',
+      resourceId:   request.params.id,
+      ip:           request.ip,
+      userAgent:    request.headers['user-agent'],
+    }).catch((err) => request.log.error({ err }, 'audit log write failed (video.delete)'));
     return reply.status(204).send();
   });
 
@@ -311,6 +323,54 @@ export async function streamRoutes(app: FastifyInstance) {
         return reply.send(createReadStream(filePath, { start, end }));
       }
 
+      reply.header('Content-Length', fileSize);
+      return reply.send(createReadStream(filePath));
+    }
+  );
+
+  // Same cookie-or-token auth as /stream — <img> subresource loads have the
+  // same SameSite cross-origin quirk as <video>.
+  app.get<{ Params: { id: string }; Querystring: { token?: string } }>(
+    '/:id/thumbnail',
+    async (request, reply) => {
+      if (!UUID_RE.test(request.params.id)) {
+        return reply.status(400).send({ error: 'Invalid video ID' });
+      }
+
+      let orgId: string | undefined;
+      try {
+        await request.jwtVerify();
+        orgId = request.user.org_id;
+      } catch {
+        const qToken = (request.query as { token?: string }).token;
+        if (qToken) {
+          try {
+            const payload = app.jwt.verify<{ org_id: string }>(qToken);
+            orgId = payload.org_id;
+          } catch { /* invalid token */ }
+        }
+      }
+      if (!orgId) return reply.status(401).send({ error: 'Unauthorized' });
+
+      const { rows } = await db.query(
+        'SELECT thumbnail_path FROM videos WHERE id = $1 AND org_id = $2',
+        [request.params.id, orgId]
+      );
+      if (rows.length === 0 || !rows[0].thumbnail_path) {
+        return reply.status(404).send({ error: 'No thumbnail for this video' });
+      }
+
+      const filePath: string = rows[0].thumbnail_path;
+      let fileSize: number;
+      try {
+        fileSize = statSync(filePath).size;
+      } catch {
+        return reply.status(404).send({ error: 'Thumbnail file not found on disk' });
+      }
+
+      const contentType = THUMBNAIL_MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/jpeg';
+      reply.header('Cross-Origin-Resource-Policy', 'cross-origin');
+      reply.header('Content-Type', contentType);
       reply.header('Content-Length', fileSize);
       return reply.send(createReadStream(filePath));
     }

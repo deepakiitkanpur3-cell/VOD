@@ -21,6 +21,6 @@ export default async function AnalyticsPage() {
 
   return (
     // AnalyticsClient is a Client Component — handles chart interactions, expand/collapse
-    <AnalyticsClient initialData={data} errorMessage={fetchError} />
+    <AnalyticsClient initialData={data} errorMessage={fetchError} token={token.value} />
   );
 }

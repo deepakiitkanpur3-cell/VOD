@@ -19,10 +19,15 @@ jest.mock("@/lib/api", () => ({
     uploadChunk:     jest.fn(),
     getVideoStatus:  jest.fn(),
     getUploadStatus: jest.fn(),
+    uploadThumbnail: jest.fn(),
     // legacy method kept so existing mock shape doesn't break anything
     uploadFile:      jest.fn(),
   },
 }));
+
+// jsdom doesn't implement these — the thumbnail preview calls them synchronously on selection
+global.URL.createObjectURL = jest.fn(() => "blob:mock-thumbnail-url");
+global.URL.revokeObjectURL = jest.fn();
 
 const getMockRouter = () =>
   (
@@ -34,9 +39,6 @@ const getMockRouter = () =>
 const VALID_PENDING = JSON.stringify({
   id: "video-123",
   title: "Algo Lecture 1",
-  course: "CS101",
-  department: "Computer Science",
-  language: "English",
 });
 
 // ── Pure utility tests (no React rendering) ──────────────────────────────────
@@ -98,6 +100,7 @@ beforeEach(() => {
     totalChunks: 1,
     createdAt: "2026-01-01T00:00:00Z",
   });
+  (api.uploadThumbnail as jest.Mock).mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -128,7 +131,6 @@ describe("UploadFilePage — Step 2", () => {
     await waitFor(() =>
       expect(screen.getByText("Algo Lecture 1")).toBeInTheDocument()
     );
-    expect(screen.getByText(/cs101/i)).toBeInTheDocument();
   });
 
   it("Upload Video button is disabled when no file is selected", async () => {
@@ -533,5 +535,116 @@ describe("UploadFilePage — Step 2", () => {
     expect(sessionStorage.getItem("vod_active_upload")).toBeNull();
     // No "Checking previous upload" screen ever shown
     expect(screen.queryByText(/checking previous upload/i)).not.toBeInTheDocument();
+  });
+
+  // ── Thumbnail picker (optional) ─────────────────────────────────────────
+
+  function getThumbnailInput() {
+    return document.querySelector(
+      'input[accept*="image"]'
+    ) as HTMLInputElement;
+  }
+
+  it("shows the selected thumbnail's filename after picking a valid image", async () => {
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    render(<UploadFilePage />);
+
+    await waitFor(() => expect(getThumbnailInput()).toBeInTheDocument());
+    const file = new File(["img"], "cover.jpg", { type: "image/jpeg" });
+    fireEvent.change(getThumbnailInput(), { target: { files: [file] } });
+
+    expect(await screen.findByText("cover.jpg")).toBeInTheDocument();
+  });
+
+  it("shows an error for a disallowed thumbnail type", async () => {
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    render(<UploadFilePage />);
+
+    await waitFor(() => expect(getThumbnailInput()).toBeInTheDocument());
+    const file = new File(["data"], "notanimage.txt", { type: "text/plain" });
+    fireEvent.change(getThumbnailInput(), { target: { files: [file] } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/not allowed/i);
+  });
+
+  it("shows an error for a thumbnail exceeding 5 MB", async () => {
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    render(<UploadFilePage />);
+
+    await waitFor(() => expect(getThumbnailInput()).toBeInTheDocument());
+    const file = new File(["img"], "huge.jpg", { type: "image/jpeg" });
+    Object.defineProperty(file, "size", { value: 6 * 1024 * 1024 });
+    fireEvent.change(getThumbnailInput(), { target: { files: [file] } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/5 mb limit/i);
+  });
+
+  it("clears the selected thumbnail when the remove button is clicked", async () => {
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    render(<UploadFilePage />);
+
+    await waitFor(() => expect(getThumbnailInput()).toBeInTheDocument());
+    const file = new File(["img"], "cover.jpg", { type: "image/jpeg" });
+    fireEvent.change(getThumbnailInput(), { target: { files: [file] } });
+    expect(await screen.findByText("cover.jpg")).toBeInTheDocument();
+
+    const removeButtons = screen.getAllByRole("button").filter(
+      (b) => b.querySelector("svg.lucide-x")
+    );
+    fireEvent.click(removeButtons[removeButtons.length - 1]);
+
+    expect(screen.queryByText("cover.jpg")).not.toBeInTheDocument();
+  });
+
+  it("uploads the thumbnail alongside the video when Upload Video is clicked", async () => {
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    const user = userEvent.setup();
+    render(<UploadFilePage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /upload video/i })).toBeInTheDocument()
+    );
+
+    const videoInput = document.querySelector('input[type="file"]:not([accept*="image"])') as HTMLInputElement;
+    await user.upload(videoInput, new File(["video content"], "lecture.mp4", { type: "video/mp4" }));
+
+    fireEvent.change(getThumbnailInput(), {
+      target: { files: [new File(["img"], "cover.jpg", { type: "image/jpeg" })] },
+    });
+    await screen.findByText("cover.jpg");
+
+    await user.click(screen.getByRole("button", { name: /upload video/i }));
+
+    await waitFor(() =>
+      expect(api.uploadThumbnail).toHaveBeenCalledWith(
+        "video-123",
+        expect.objectContaining({ name: "cover.jpg" })
+      )
+    );
+  });
+
+  it("does not block the video upload when the thumbnail upload fails", async () => {
+    (api.uploadThumbnail as jest.Mock).mockRejectedValue(new Error("thumb failed"));
+    sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+    const user = userEvent.setup();
+    render(<UploadFilePage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /upload video/i })).toBeInTheDocument()
+    );
+
+    const videoInput = document.querySelector('input[type="file"]:not([accept*="image"])') as HTMLInputElement;
+    await user.upload(videoInput, new File(["video content"], "lecture.mp4", { type: "video/mp4" }));
+
+    fireEvent.change(getThumbnailInput(), {
+      target: { files: [new File(["img"], "cover.jpg", { type: "image/jpeg" })] },
+    });
+    await screen.findByText("cover.jpg");
+
+    await user.click(screen.getByRole("button", { name: /upload video/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/your video is ready/i)).toBeInTheDocument()
+    );
   });
 });

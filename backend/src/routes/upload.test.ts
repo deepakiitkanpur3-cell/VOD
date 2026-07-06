@@ -2,7 +2,7 @@ import { buildApp } from '../app';
 import { db } from '../db/client';
 import bcrypt from 'bcryptjs';
 import { pipeline } from 'stream/promises';
-import { unlink } from 'fs/promises';
+import { unlink, writeFile } from 'fs/promises';
 import { config } from '../config';
 import FormData from 'form-data';
 
@@ -44,6 +44,7 @@ jest.mock('fs', () => ({
 jest.mock('fs/promises', () => ({
   ...jest.requireActual<typeof import('fs/promises')>('fs/promises'),
   unlink: jest.fn().mockResolvedValue(undefined),
+  writeFile: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('stream/promises', () => ({
@@ -54,6 +55,7 @@ const mockQuery = db.query as jest.Mock;
 const mockBcryptCompare = (bcrypt as unknown as { compare: jest.Mock }).compare;
 const mockPipeline = pipeline as jest.Mock;
 const mockUnlink = unlink as jest.Mock;
+const mockWriteFile = writeFile as jest.Mock;
 
 const ORIGINAL_MAX_SIZE = config.maxFileSizeBytes;
 
@@ -63,20 +65,21 @@ const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
 // ftypisom — valid mp4 magic bytes recognized by hasValidMagicBytes (FIX 4)
 const MP4_MAGIC = Buffer.from([0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D]);
 
-const VIDEO_PENDING = { id: VALID_UUID, status: 'pending' };
+// Valid JPEG magic bytes recognized by hasValidImageMagicBytes
+const JPEG_MAGIC = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]);
+
+const VIDEO_PENDING = { id: VALID_UUID, org_id: 'org-1', status: 'pending' };
 
 const VIDEO_UPLOADED = {
   id: VALID_UUID,
   title: 'Lecture',
-  course: 'CS101',
-  department: 'CS',
   description: '',
-  language: 'English',
   status: 'ready',
   file_path: './uploads/uuid.mp4',
   file_size_bytes: 0,
   original_filename: 'lecture.mp4',
   uploaded_by: 'user-1',
+  org_id: 'org-1',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 };
@@ -106,7 +109,7 @@ describe('POST /api/videos/:id/upload', () => {
 
   beforeAll(async () => {
     app = await buildApp({ logger: false });
-    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: 'org-1' });
   });
 
   afterAll(() => app.close());
@@ -167,9 +170,29 @@ describe('POST /api/videos/:id/upload', () => {
     expect(res.json()).toMatchObject({ error: 'Video not found' });
   });
 
+  it('returns 404 (not 403) when the video belongs to a different org', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ id: VALID_UUID, org_id: 'org-2', status: 'pending' }],
+    } as never);
+
+    const form = makeForm('data', 'test.mp4', 'video/mp4');
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${VALID_UUID}/upload`,
+      headers: {
+        ...form.getHeaders(),
+        authorization: `Bearer ${authToken}`,
+      },
+      payload: form.getBuffer(),
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'Video not found' });
+  });
+
   it('returns 409 when the video file has already been uploaded', async () => {
     mockQuery.mockResolvedValueOnce({
-      rows: [{ id: VALID_UUID, status: 'ready' }],
+      rows: [{ id: VALID_UUID, org_id: 'org-1', status: 'ready' }],
     } as never);
 
     const form = makeForm('data', 'test.mp4', 'video/mp4');
@@ -397,5 +420,136 @@ describe('POST /api/videos/:id/upload', () => {
     });
 
     expect(res.statusCode).toBe(200);
+  });
+
+  // ─── POST /api/videos/:id/thumbnail ──────────────────────────────────────
+
+  describe('POST /api/videos/:id/thumbnail', () => {
+    function makeImageForm(content: Buffer, filename: string, contentType: string) {
+      const form = new FormData();
+      form.append('file', content, { filename, contentType });
+      return form;
+    }
+
+    it('returns 404 when the video belongs to a different org', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-2', thumbnail_path: null }] } as never);
+
+      const form = makeImageForm(JPEG_MAGIC, 'thumb.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('returns 404 when the video does not exist', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+      const form = makeImageForm(JPEG_MAGIC, 'thumb.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('returns 415 when the mimetype is not an allowed image type', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1', thumbnail_path: null }] } as never);
+
+      const form = makeImageForm(Buffer.from('not an image'), 'evil.txt', 'text/plain');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(415);
+    });
+
+    it('returns 415 when the content does not match the declared image mimetype', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1', thumbnail_path: null }] } as never);
+
+      const form = makeImageForm(Buffer.from('definitely not a jpeg'), 'fake.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(415);
+    });
+
+    it('returns 413 when the image exceeds the 5 MB limit', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1', thumbnail_path: null }] } as never);
+
+      const oversized = Buffer.concat([JPEG_MAGIC, Buffer.alloc(6 * 1024 * 1024)]);
+      const form = makeImageForm(oversized, 'big.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(413);
+    });
+
+    it('saves the thumbnail and updates thumbnail_path on success', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ org_id: 'org-1', thumbnail_path: null }] } as never);
+      mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
+
+      const form = makeImageForm(JPEG_MAGIC, 'thumb.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockWriteFile).toHaveBeenCalled();
+      expect(mockQuery).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE videos SET thumbnail_path'),
+        expect.arrayContaining([VALID_UUID])
+      );
+      expect(mockUnlink).not.toHaveBeenCalled();
+    });
+
+    it('deletes the old thumbnail file when replacing an existing one', async () => {
+      mockQuery.mockResolvedValueOnce({
+        rows: [{ org_id: 'org-1', thumbnail_path: '/uploads/thumbnails/old.jpg' }],
+      } as never);
+      mockQuery.mockResolvedValueOnce({ rowCount: 1 } as never);
+
+      const form = makeImageForm(JPEG_MAGIC, 'thumb.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: { ...form.getHeaders(), authorization: `Bearer ${authToken}` },
+        payload: form.getBuffer(),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockUnlink).toHaveBeenCalledWith('/uploads/thumbnails/old.jpg');
+    });
+
+    it('returns 401 without a token', async () => {
+      const form = makeImageForm(JPEG_MAGIC, 'thumb.jpg', 'image/jpeg');
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/videos/${VALID_UUID}/thumbnail`,
+        headers: form.getHeaders(),
+        payload: form.getBuffer(),
+      });
+      expect(res.statusCode).toBe(401);
+    });
   });
 });

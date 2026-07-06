@@ -61,10 +61,7 @@ const INPUT_BASE = 'w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-n
 function EditForm({ video, onCancel, onSaved }: { video: Video; onCancel: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
     title: video.title,
-    course: video.course,
-    department: video.department,
     description: video.description ?? '',
-    language: video.language,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -76,18 +73,15 @@ function EditForm({ video, onCancel, onSaved }: { video: Video; onCancel: () => 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (!form.title.trim() || !form.course.trim() || !form.department.trim()) {
-      setError('Title, course code, and department are required.');
+    if (!form.title.trim()) {
+      setError('Title is required.');
       return;
     }
     setSaving(true);
     try {
       await api.updateVideo(video.id, {
         title: form.title.trim(),
-        course: form.course.trim().toUpperCase(),
-        department: form.department.trim(),
         description: form.description.trim(),
-        language: form.language,
       });
       onSaved();
     } catch (err: unknown) {
@@ -110,29 +104,9 @@ function EditForm({ video, onCancel, onSaved }: { video: Video; onCancel: () => 
         <input id="edit-title" type="text" value={form.title} onChange={e => field('title', e.target.value)} maxLength={200} className={INPUT_BASE} />
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label htmlFor="edit-course" className="block text-sm font-medium text-slate-700 mb-1.5">Course Code</label>
-          <input id="edit-course" type="text" value={form.course} onChange={e => field('course', e.target.value)} maxLength={20} className={`${INPUT_BASE} uppercase font-mono`} />
-        </div>
-        <div>
-          <label htmlFor="edit-department" className="block text-sm font-medium text-slate-700 mb-1.5">Department</label>
-          <input id="edit-department" type="text" value={form.department} onChange={e => field('department', e.target.value)} maxLength={100} className={INPUT_BASE} />
-        </div>
-      </div>
-
       <div>
         <label htmlFor="edit-description" className="block text-sm font-medium text-slate-700 mb-1.5">Description</label>
         <textarea id="edit-description" value={form.description} onChange={e => field('description', e.target.value)} rows={3} maxLength={2000} className={`${INPUT_BASE} resize-none leading-relaxed`} />
-      </div>
-
-      <div>
-        <label htmlFor="edit-language" className="block text-sm font-medium text-slate-700 mb-1.5">Language</label>
-        <select id="edit-language" value={form.language} onChange={e => field('language', e.target.value)} className={`${INPUT_BASE} appearance-none cursor-pointer`}>
-          <option>English</option>
-          <option>Hindi</option>
-          <option>English + Hindi</option>
-        </select>
       </div>
 
       <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
@@ -244,7 +218,6 @@ export default function VideoPlayerClient({ video, streamToken, totalViews = 0 }
                 className="w-full aspect-video rounded-2xl bg-black shadow-lg"
               />
               <h1 className="text-xl font-bold text-slate-900">{video.title}</h1>
-              <p className="text-sm text-slate-500">{video.course} · {video.department} · {video.language}</p>
               {video.description && (
                 <p className="text-sm text-slate-600 leading-relaxed">{video.description}</p>
               )}

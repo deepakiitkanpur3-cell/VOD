@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronRight, ChevronLeft, FileVideo, Globe, BookOpen } from 'lucide-react';
+import { ChevronRight, ChevronLeft, FileVideo } from 'lucide-react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 
@@ -34,16 +34,14 @@ const INPUT_NORMAL = 'border-slate-200 hover:border-slate-300';
 
 export default function UploadDetailsClient() {
   const router = useRouter();
-  const [form, setForm] = useState({ title: '', course: '', department: '', description: '', language: 'English' });
+  const [form, setForm] = useState({ title: '', description: '' });
   const [errors, setErrors] = useState<Partial<typeof form>>({});
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState('');
 
   function validate() {
     const e: Partial<typeof form> = {};
-    if (!form.title.trim())      e.title      = 'Title is required';
-    if (!form.course.trim())     e.course     = 'Course code is required';
-    if (!form.department.trim()) e.department = 'Department is required';
+    if (!form.title.trim()) e.title = 'Title is required';
     return e;
   }
 
@@ -57,15 +55,11 @@ export default function UploadDetailsClient() {
     try {
       const video = await api.createVideo({
         title:       form.title.trim(),
-        course:      form.course.trim().toUpperCase(),
-        department:  form.department.trim(),
         description: form.description.trim(),
-        language:    form.language,
       });
       // sessionStorage is acceptable here — it's tab-scoped upload wizard state, not auth
       sessionStorage.setItem('vod_pending_video', JSON.stringify({
-        id: video.id, title: video.title, course: video.course,
-        department: video.department, language: video.language,
+        id: video.id, title: video.title,
       }));
       router.push('/upload/file');
     } catch (err: unknown) {
@@ -112,40 +106,12 @@ export default function UploadDetailsClient() {
           {errors.title && <p className="text-xs text-red-500 mt-1.5 flex items-center gap-1"><span>⚠</span> {errors.title}</p>}
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Course Code <span className="text-red-400">*</span></label>
-            <div className="relative">
-              <BookOpen className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-              <input type="text" value={form.course} onChange={e => field('course', e.target.value)} placeholder="e.g. CS101" maxLength={20} className={`${INPUT_BASE} pl-10 uppercase font-mono ${errors.course ? INPUT_ERROR : INPUT_NORMAL}`} />
-            </div>
-            {errors.course && <p className="text-xs text-red-500 mt-1.5">{errors.course}</p>}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Department <span className="text-red-400">*</span></label>
-            <input type="text" value={form.department} onChange={e => field('department', e.target.value)} placeholder="e.g. Computer Science" maxLength={100} className={`${INPUT_BASE} ${errors.department ? INPUT_ERROR : INPUT_NORMAL}`} />
-            {errors.department && <p className="text-xs text-red-500 mt-1.5">{errors.department}</p>}
-          </div>
-        </div>
-
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1.5">
             Description <span className="text-slate-400 font-normal text-xs">(optional)</span>
           </label>
           <textarea value={form.description} onChange={e => field('description', e.target.value)} placeholder="Brief description of this lecture…" rows={3} maxLength={2000} className={`${INPUT_BASE} resize-none leading-relaxed ${INPUT_NORMAL}`} />
           <p className="text-xs text-slate-300 text-right mt-1 tabular-nums">{form.description.length}/2000</p>
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1.5">
-            <Globe className="inline w-3.5 h-3.5 mr-1 text-slate-400" />
-            Language
-          </label>
-          <select value={form.language} onChange={e => field('language', e.target.value)} className={`${INPUT_BASE} ${INPUT_NORMAL} appearance-none cursor-pointer`}>
-            <option>English</option>
-            <option>Hindi</option>
-            <option>English + Hindi</option>
-          </select>
         </div>
 
         <div className="border-t border-slate-100 pt-2">

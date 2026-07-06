@@ -14,14 +14,18 @@ function fmtMinutes(min: number): string {
   return `${Math.floor(min / 60)}h ${min % 60}m`;
 }
 
-function getThumbnailGradient(dept: string): string {
-  const d = dept.toLowerCase();
-  if (d.includes('computer')) return 'from-indigo-500 to-blue-600';
-  if (d.includes('physics'))  return 'from-orange-400 to-rose-500';
-  if (d.includes('math'))     return 'from-emerald-400 to-teal-600';
-  if (d.includes('electric')) return 'from-amber-400 to-orange-500';
-  if (d.includes('mech'))     return 'from-slate-400 to-slate-600';
-  return 'from-violet-400 to-purple-600';
+const THUMBNAIL_GRADIENTS = [
+  'from-indigo-500 to-blue-600',
+  'from-orange-400 to-rose-500',
+  'from-emerald-400 to-teal-600',
+  'from-amber-400 to-orange-500',
+  'from-violet-400 to-purple-600',
+];
+
+function getThumbnailGradient(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  return THUMBNAIL_GRADIENTS[Math.abs(hash) % THUMBNAIL_GRADIENTS.length];
 }
 
 const BAR_COLORS = ['#6366f1', '#818cf8', '#a5b4fc', '#c7d2fe', '#e0e7ff'];
@@ -72,9 +76,9 @@ function VideoWeeklyChart({ videoId }: { videoId: string }) {
 
 // ── Top 5 row with expand/collapse ────────────────────────────────────────
 
-function TopVideoRow({ video, rank }: { video: TopVideo; rank: number }) {
+function TopVideoRow({ video, rank, token }: { video: TopVideo; rank: number; token?: string }) {
   const [expanded, setExpanded] = useState(false);
-  const gradient = getThumbnailGradient(video.department);
+  const gradient = getThumbnailGradient(video.id);
 
   return (
     <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -82,12 +86,15 @@ function TopVideoRow({ video, rank }: { video: TopVideo; rank: number }) {
         <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-sm font-bold" style={{ background: rank === 1 ? '#fef3c7' : rank === 2 ? '#f1f5f9' : '#f8fafc', color: rank === 1 ? '#d97706' : rank === 2 ? '#64748b' : '#94a3b8' }}>
           {rank}
         </div>
-        <div className={`w-10 h-10 rounded-lg bg-gradient-to-br ${gradient} flex items-center justify-center shrink-0`}>
-          <Play className="w-4 h-4 text-white fill-white" />
+        <div className={`w-10 h-10 rounded-lg bg-gradient-to-br ${gradient} flex items-center justify-center shrink-0 relative overflow-hidden`}>
+          {video.thumbnailPath ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={api.thumbnailUrl(video.id, token)} alt="" className="absolute inset-0 w-full h-full object-cover" />
+          ) : null}
+          <Play className="w-4 h-4 text-white fill-white relative" />
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold text-slate-800 truncate">{video.title}</p>
-          <p className="text-xs text-slate-400">{video.course} · {video.department}</p>
         </div>
         <div className="flex items-center gap-6 shrink-0">
           <div className="text-right">
@@ -116,24 +123,24 @@ function TopVideoRow({ video, rank }: { video: TopVideo; rank: number }) {
 
 // ── Most watched today ─────────────────────────────────────────────────────
 
-function MostWatchedCard({ video }: { video: TopVideo }) {
-  const gradient = getThumbnailGradient(video.department);
+function MostWatchedCard({ video, token }: { video: TopVideo; token?: string }) {
+  const gradient = getThumbnailGradient(video.id);
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-6">
       <div className="flex items-center gap-2 mb-4">
         <Trophy className="w-4 h-4 text-amber-500" />
         <h2 className="font-semibold text-slate-800">Most Watched Today</h2>
       </div>
-      <div className={`w-full h-32 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center mb-4 relative`}>
-        <div className="w-12 h-12 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center">
+      <div className={`w-full h-32 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center mb-4 relative overflow-hidden`}>
+        {video.thumbnailPath ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={api.thumbnailUrl(video.id, token)} alt="" className="absolute inset-0 w-full h-full object-cover" />
+        ) : null}
+        <div className="w-12 h-12 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center relative">
           <Play className="w-5 h-5 text-white fill-white ml-0.5" />
         </div>
-        <div className="absolute top-3 left-3">
-          <span className="px-2 py-0.5 bg-black/30 backdrop-blur-sm text-white text-xs font-mono font-bold rounded-md">{video.course}</span>
-        </div>
       </div>
-      <p className="font-semibold text-slate-800 text-sm leading-snug mb-1 line-clamp-2">{video.title}</p>
-      <p className="text-xs text-slate-400 mb-4">{video.department}</p>
+      <p className="font-semibold text-slate-800 text-sm leading-snug mb-4 line-clamp-2">{video.title}</p>
       <div className="grid grid-cols-2 gap-3">
         <div className="bg-slate-50 rounded-xl p-3 text-center">
           <div className="flex items-center justify-center gap-1 mb-1">
@@ -159,9 +166,11 @@ function MostWatchedCard({ video }: { video: TopVideo }) {
 export default function AnalyticsClient({
   initialData,
   errorMessage,
+  token,
 }: {
   initialData: WatchTimeAnalytics | null;
   errorMessage?: string;
+  token?: string;
 }) {
   if (errorMessage || !initialData) {
     return (
@@ -230,7 +239,7 @@ export default function AnalyticsClient({
           </div>
           <div className="flex flex-col gap-3">
             {initialData.topVideos.map((video, i) => (
-              <TopVideoRow key={video.id} video={video} rank={i + 1} />
+              <TopVideoRow key={video.id} video={video} rank={i + 1} token={token} />
             ))}
             {initialData.topVideos.length === 0 && (
               <p className="text-sm text-slate-400 text-center py-8">No watch data yet.</p>
@@ -239,7 +248,7 @@ export default function AnalyticsClient({
         </div>
         <div>
           {initialData.mostWatchedToday ? (
-            <MostWatchedCard video={initialData.mostWatchedToday} />
+            <MostWatchedCard video={initialData.mostWatchedToday} token={token} />
           ) : (
             <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col items-center justify-center h-full text-center">
               <Trophy className="w-8 h-8 text-slate-300 mb-3" />

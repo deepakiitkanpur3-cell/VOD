@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { config } from '../config';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
+import { writeAuditLog } from '../lib/audit';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -54,6 +55,30 @@ function hasValidMagicBytes(buffer: Buffer, mimetype: string): boolean {
   return signatures.some(sig => buffer.slice(0, sig.length).equals(sig));
 }
 
+const ALLOWED_THUMBNAIL_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+const THUMBNAIL_EXT_BY_MIME: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png':  '.png',
+  'image/webp': '.webp',
+};
+
+// WEBP's signature isn't a contiguous prefix (bytes 4-7 are a file-size field),
+// so it needs its own check rather than fitting hasValidMagicBytes' simple
+// prefix-match shape.
+function hasValidImageMagicBytes(buffer: Buffer, mimetype: string): boolean {
+  if (mimetype === 'image/jpeg') {
+    return buffer.slice(0, 3).equals(Buffer.from([0xFF, 0xD8, 0xFF]));
+  }
+  if (mimetype === 'image/png') {
+    return buffer.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+  }
+  if (mimetype === 'image/webp') {
+    return buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
 export async function uploadRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
 
@@ -73,10 +98,14 @@ export async function uploadRoutes(app: FastifyInstance) {
     }
 
     const { rows } = await db.query(
-      'SELECT id, status FROM videos WHERE id = $1',
+      'SELECT id, org_id, status FROM videos WHERE id = $1',
       [id]
     );
-    if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
+    // Cross-org → 404, not 403 (OWASP-08: don't confirm existence to an
+    // unauthorized caller), matching every other tenant-scoped route.
+    if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
+      return reply.status(404).send({ error: 'Video not found' });
+    }
     if (rows[0].status !== 'pending') {
       return reply.status(409).send({ error: 'File already uploaded for this video' });
     }
@@ -143,7 +172,71 @@ export async function uploadRoutes(app: FastifyInstance) {
       [filePath, fileSize, safeOriginalName, id]
     );
 
+    // Best-effort: an audit write failure shouldn't fail an upload that
+    // already succeeded — logged with context instead.
+    writeAuditLog({
+      orgId:        request.user.org_id,
+      actorId:      request.user.sub,
+      action:       'video.upload',
+      resourceType: 'video',
+      resourceId:   id,
+      metadata:     { fileSizeBytes: fileSize, originalFilename: safeOriginalName },
+      ip:           request.ip,
+      userAgent:    request.headers['user-agent'],
+    }).catch((err) => request.log.error({ err }, 'audit log write failed (video.upload)'));
+
     return reply.send(updated[0]);
+  });
+
+  // ─── Thumbnail upload (optional, user-supplied — no auto-extraction) ──────
+  app.post<{ Params: { id: string } }>('/:id/thumbnail', async (request, reply) => {
+    const { id } = request.params;
+    if (!UUID_RE.test(id)) {
+      return reply.status(400).send({ error: 'Invalid video ID' });
+    }
+
+    const { rows } = await db.query(
+      'SELECT org_id, thumbnail_path FROM videos WHERE id = $1',
+      [id]
+    );
+    // Cross-org → 404, matching every other tenant-scoped route.
+    if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
+      return reply.status(404).send({ error: 'Video not found' });
+    }
+
+    const data = await request.file();
+    if (!data) return reply.status(400).send({ error: 'No file provided' });
+
+    if (!ALLOWED_THUMBNAIL_MIME.has(data.mimetype)) {
+      return reply.status(415).send({
+        error: `Image type "${data.mimetype}" is not allowed. Use JPEG, PNG, or WebP.`,
+      });
+    }
+
+    const buffer = await data.toBuffer();
+    if (buffer.length > config.maxThumbnailSizeBytes) {
+      return reply.status(413).send({ error: 'Thumbnail exceeds the 5 MB limit' });
+    }
+    if (!hasValidImageMagicBytes(buffer, data.mimetype)) {
+      return reply.status(415).send({ error: 'Unsupported image type. Accepted: JPEG, PNG, WebP' });
+    }
+
+    const thumbnailDir = join(config.uploadDir, 'thumbnails');
+    mkdirSync(thumbnailDir, { recursive: true });
+    const filename = `${randomUUID()}${THUMBNAIL_EXT_BY_MIME[data.mimetype]}`;
+    const filePath = join(thumbnailDir, filename);
+    await writeFile(filePath, buffer);
+
+    const previousPath: string | null = rows[0].thumbnail_path;
+    await db.query('UPDATE videos SET thumbnail_path = $1 WHERE id = $2', [filePath, id]);
+
+    // Best-effort cleanup of the replaced file — a leftover orphan thumbnail
+    // is harmless disk usage, not a correctness or security issue.
+    if (previousPath) {
+      await unlink(previousPath).catch(() => {});
+    }
+
+    return reply.status(200).send({ ok: true });
   });
 
   // ─── Resumable chunked upload ─────────────────────────────────────────────
@@ -304,7 +397,12 @@ export async function uploadRoutes(app: FastifyInstance) {
       }
 
       try {
-        await assembleUpload(uploadId, session, totalChunks, id, app.log);
+        await assembleUpload(uploadId, session, totalChunks, id, app.log, {
+          orgId:     request.user.org_id,
+          actorId:   request.user.sub,
+          ip:        request.ip,
+          userAgent: request.headers['user-agent'],
+        });
       } catch (err) {
         app.log.error({ err, uploadId, videoId: id, event: 'assembly_failed' });
         // Release the lock (don't just wait out its TTL) so an immediate
@@ -368,7 +466,8 @@ async function assembleUpload(
   session:     Record<string, string>,
   totalChunks: number,
   videoId:     string,
-  log:         FastifyInstance['log']
+  log:         FastifyInstance['log'],
+  auditCtx:    { orgId: string; actorId: string; ip: string; userAgent: string | undefined }
 ): Promise<void> {
   const ext       = extname(session.originalFilename) || '.mp4';
   const filename  = `${randomUUID()}${ext}`;
@@ -402,6 +501,19 @@ async function assembleUpload(
   await redis.del(`upload:session:${uploadId}`, `upload:chunks:${uploadId}`);
 
   log.info({ event: 'upload_completed', videoId, uploadId, fileSizeBytes: totalSize });
+
+  // Best-effort: an audit write failure shouldn't fail an upload that already
+  // succeeded — logged with context instead.
+  writeAuditLog({
+    orgId:        auditCtx.orgId,
+    actorId:      auditCtx.actorId,
+    action:       'video.upload',
+    resourceType: 'video',
+    resourceId:   videoId,
+    metadata:     { uploadId, fileSizeBytes: totalSize, originalFilename: safeOriginalName },
+    ip:           auditCtx.ip,
+    userAgent:    auditCtx.userAgent,
+  }).catch((err) => log.error({ err }, 'audit log write failed (video.upload)'));
 }
 
 // ── Orphaned tmp-dir sweep ────────────────────────────────────────────────────
