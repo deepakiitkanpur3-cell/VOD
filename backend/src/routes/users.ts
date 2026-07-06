@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { db } from '../db/client';
+import { writeAuditLog } from '../lib/audit';
 
 export async function userRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
@@ -58,6 +59,19 @@ export async function userRoutes(app: FastifyInstance) {
          RETURNING id, email, role, created_at`,
         [normalizedEmail, password_hash, role, request.user.org_id]
       );
+
+      // Best-effort: an audit write failure shouldn't block account creation
+      // the caller is authorized to perform — logged with context instead.
+      writeAuditLog({
+        orgId:        request.user.org_id,
+        actorId:      request.user.sub,
+        action:       'org_member.add',
+        resourceType: 'user',
+        resourceId:   rows[0].id,
+        metadata:     { email: normalizedEmail, role },
+        ip:           request.ip,
+        userAgent:    request.headers['user-agent'],
+      }).catch((err) => request.log.error({ err }, 'audit log write failed (org_member.add)'));
 
       return reply.status(201).send(rows[0]);
     }
