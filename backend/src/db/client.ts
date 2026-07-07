@@ -4,6 +4,15 @@ import { tenantContext } from '../lib/tenant-context';
 
 const pool = new Pool(config.db);
 
+// Required: an idle client losing its connection (DB restart, network blip,
+// a proxy/LB idle-timeout, a statement_timeout kill) emits 'error' on the
+// pool itself, outside any request's try/catch. An EventEmitter 'error' with
+// no listener throws and takes down the whole process — this just logs it so
+// a transient DB blip degrades that one connection instead of the server.
+pool.on('error', (err) => {
+  console.error({ err }, 'idle pg client error');
+});
+
 // Every query that runs with a tenant-context store (set by an onRequest hook
 // via enterTenantOrg, or narrowly overridden by withCrossTenantLookup) gets
 // its own checked-out client so the `app.org_id` / `app.rls_bypass` GUCs it
