@@ -4,6 +4,7 @@ import { extname } from 'path';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
 import { writeAuditLog } from '../lib/audit';
+import { enterTenantOrg, withCrossTenantLookup } from '../lib/tenant-context';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -23,6 +24,11 @@ const NO_HTML = '^[^<>{}\\[\\]]*$';
 
 export async function videoRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
+  // RLS backstop (migrations/000010): every query below now runs on a
+  // connection scoped to the caller's own org via the app.org_id GUC.
+  app.addHook('onRequest', async (request) => {
+    enterTenantOrg(request.user.org_id);
+  });
 
   // GET /api/videos
   app.get('/', async (request, reply) => {
@@ -131,10 +137,13 @@ export async function videoRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid video ID' });
       }
 
-      const { rows: existing } = await db.query(
+      // Unscoped on purpose — this needs the row's *real* org to tell
+      // "doesn't exist" apart from "exists in another org" below, so it
+      // deliberately looks across the tenant boundary (see tenant-context.ts).
+      const { rows: existing } = await withCrossTenantLookup(() => db.query(
         'SELECT org_id FROM videos WHERE id = $1',
         [request.params.id]
-      );
+      ));
       // Cross-org → 404 (don't confirm the video exists in another org).
       // Same-org, any user → allowed: every user in an org is an admin of
       // that org's shared video library, not just the original uploader.
@@ -169,10 +178,12 @@ export async function videoRoutes(app: FastifyInstance) {
     }
     // Fetch before delete to enforce org scoping (OWASP-08: IDOR prevention).
     // Cross-org → 404; same-org, any user → allowed (org-wide management).
-    const { rows } = await db.query(
+    // Unscoped lookup deliberately crosses the tenant boundary — the
+    // cross-org branch below needs the row's real org to audit-log against.
+    const { rows } = await withCrossTenantLookup(() => db.query(
       'SELECT org_id FROM videos WHERE id = $1',
       [request.params.id]
-    );
+    ));
     if (rows.length === 0) {
       return reply.status(404).send({ error: 'Video not found' });
     }
@@ -286,6 +297,7 @@ export async function streamRoutes(app: FastifyInstance) {
         }
       }
       if (!orgId) return reply.status(401).send({ error: 'Unauthorized' });
+      enterTenantOrg(orgId);
 
       const { rows } = await db.query(
         'SELECT file_path, status FROM videos WHERE id = $1 AND org_id = $2',
@@ -351,6 +363,7 @@ export async function streamRoutes(app: FastifyInstance) {
         }
       }
       if (!orgId) return reply.status(401).send({ error: 'Unauthorized' });
+      enterTenantOrg(orgId);
 
       const { rows } = await db.query(
         'SELECT thumbnail_path FROM videos WHERE id = $1 AND org_id = $2',

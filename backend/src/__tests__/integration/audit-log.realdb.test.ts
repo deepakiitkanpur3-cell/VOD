@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { db } from '../../db/client';
 import { writeAuditLog } from '../../lib/audit';
+import { enterTenantOrg } from '../../lib/tenant-context';
 
 // Real-DB integration suite — no mocks, unlike every other test in this repo.
 // Requires:
@@ -103,6 +104,10 @@ describe('audit_log — vod_app_role grants (the role the app actually runs as)'
   });
 
   it('retains full CRUD on the pre-existing tenant tables (role split did not break normal app behavior)', async () => {
+    // migrations/000010 put RLS on videos — as of that migration, vod_app_role
+    // needs the app.org_id GUC set (via tenant-context.ts) to see/write any
+    // row here at all, fail-closed by default.
+    enterTenantOrg(orgId);
     const { rows } = await db.query(
       `INSERT INTO videos (title, org_id) VALUES ($1, $2) RETURNING id`,
       ['audit-log-realdb-test-video', orgId]

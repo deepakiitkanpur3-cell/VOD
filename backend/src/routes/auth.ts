@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
+import { enterTenantOrg, withCrossTenantLookup } from '../lib/tenant-context';
 
 // Pre-computed at startup so unknown-email path runs the same KDF cost as known-email path.
 // Prevents timing-based email enumeration (OWASP-01).
@@ -94,10 +95,13 @@ export async function authRoutes(app: FastifyInstance) {
       const { org_name, username, email, password, phone, logo_url } = request.body;
       const normalizedEmail = email.toLowerCase().trim();
 
-      const { rows: existing } = await db.query(
+      // Email/username are global identities, not per-org — this check must
+      // see across every org's users, so it deliberately crosses the tenant
+      // boundary (see tenant-context.ts's withCrossTenantLookup).
+      const { rows: existing } = await withCrossTenantLookup(() => db.query(
         'SELECT id FROM users WHERE email = $1 OR username = $2',
         [normalizedEmail, username.trim()]
-      );
+      ));
       if (existing.length > 0) {
         return reply.status(409).send({ error: 'Email or username already registered' });
       }
@@ -111,6 +115,13 @@ export async function authRoutes(app: FastifyInstance) {
       let user: { id: string; email: string; username: string; org_name: string; role: string; org_id: string };
       try {
         await client.query('BEGIN');
+        // This transaction runs on a client checked out directly via
+        // db.connect(), bypassing db/client.ts's tenant-context wrapper — so
+        // the RLS bypass GUC has to be set here explicitly, transaction-
+        // scoped, matching the pattern lib/audit.ts uses for audit.org_id.
+        // Needed because the new user's org_id belongs to the org just
+        // created below, which no session context can match yet.
+        await client.query(`SELECT set_config('app.rls_bypass', 'cross_tenant_lookup', true)`);
         const { rows: orgRows } = await client.query(
           'INSERT INTO organizations (name) VALUES ($1) RETURNING id',
           [org_name.trim()]
@@ -174,10 +185,12 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { email, password } = request.body;
 
-      const { rows } = await db.query(
+      // Org isn't known until this row is found — deliberately crosses the
+      // tenant boundary (see tenant-context.ts's withCrossTenantLookup).
+      const { rows } = await withCrossTenantLookup(() => db.query(
         'SELECT id, email, password_hash, role, org_id FROM users WHERE email = $1',
         [email.toLowerCase().trim()]
-      );
+      ));
 
       const user = rows[0];
       const hash = user?.password_hash ?? DUMMY_HASH;
@@ -212,6 +225,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   // GET /api/auth/me
   app.get('/me', { onRequest: [app.authenticate] }, async (request, reply) => {
+    enterTenantOrg(request.user.org_id);
     const { rows } = await db.query(
       'SELECT id, email, role, created_at FROM users WHERE id = $1',
       [request.user.sub]
@@ -275,10 +289,13 @@ export async function authRoutes(app: FastifyInstance) {
     // Single-use: delete the consumed token before issuing a new pair
     await redis.del(redisKey);
 
-    const { rows } = await db.query(
+    // The refresh JWT only proves identity (sub), not org — but that's
+    // exactly this row's own primary key, so this deliberately crosses the
+    // tenant boundary to look it up (see tenant-context.ts).
+    const { rows } = await withCrossTenantLookup(() => db.query(
       'SELECT id, email, role, org_id FROM users WHERE id = $1',
       [userId]
-    );
+    ));
     if (rows.length === 0) {
       return reply.status(401).send({ error: 'User not found' });
     }

@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { db } from './client';
+import { enterTenantOrg } from '../lib/tenant-context';
 
 function daysAgo(n: number): string {
   const d = new Date();
@@ -16,6 +17,10 @@ async function seed() {
   const orgId = existingOrg[0]?.id ?? (
     await db.query('INSERT INTO organizations (name) VALUES ($1) RETURNING id', [orgName])
   ).rows[0].id;
+
+  // RLS backstop (migrations/000010): this script runs as vod_app_role, same
+  // as the app itself — scope every insert below to the org just resolved.
+  enterTenantOrg(orgId);
 
   const email = 'admin@iitk.ac.in';
   const password = 'iitk@vod2026';

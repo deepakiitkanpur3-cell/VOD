@@ -1,10 +1,16 @@
 import { FastifyInstance } from 'fastify';
 import { db } from '../db/client';
+import { enterTenantOrg } from '../lib/tenant-context';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function analyticsRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
+  // RLS backstop (migrations/000010): scope every query below to the
+  // caller's own org via the app.org_id GUC.
+  app.addHook('onRequest', async (request) => {
+    enterTenantOrg(request.user.org_id);
+  });
 
   // GET /api/analytics — existing library aggregates
   app.get('/', async (request, reply) => {

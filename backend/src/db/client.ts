@@ -1,4 +1,46 @@
-import { Pool } from 'pg';
+import { Pool, QueryResult, QueryResultRow } from 'pg';
 import { config } from '../config';
+import { tenantContext } from '../lib/tenant-context';
 
-export const db = new Pool(config.db);
+const pool = new Pool(config.db);
+
+// Every query that runs with a tenant-context store (set by an onRequest hook
+// via enterTenantOrg, or narrowly overridden by withCrossTenantLookup) gets
+// its own checked-out client so the `app.org_id` / `app.rls_bypass` GUCs it
+// sets are guaranteed to apply to the query that follows on the very same
+// physical connection — see migrations/000010_enable_row_level_security.sql
+// and lib/tenant-context.ts. The GUCs are reset before the client goes back
+// to the pool so a later caller with no context of its own (or a different
+// org) never inherits a stale value from a previous request.
+//
+// No context at all → the fast path straight to pool.query(). This is the
+// pre-auth path (login/register before org is known) and any query against
+// tables RLS doesn't cover (organizations, audit_log, redis-backed state).
+async function query<T extends QueryResultRow = any>(
+  text: string,
+  params?: unknown[]
+): Promise<QueryResult<T>> {
+  const store = tenantContext.getStore();
+  if (!store) {
+    return pool.query<T>(text, params);
+  }
+
+  const client = await pool.connect();
+  try {
+    if ('orgId' in store) {
+      await client.query(`SELECT set_config('app.org_id', $1, false)`, [store.orgId]);
+    } else {
+      await client.query(`SELECT set_config('app.rls_bypass', $1, false)`, [store.bypass]);
+    }
+    return await client.query<T>(text, params);
+  } finally {
+    await client.query(`SELECT set_config('app.org_id', '', false), set_config('app.rls_bypass', '', false)`);
+    client.release();
+  }
+}
+
+export const db = {
+  query,
+  connect: () => pool.connect(),
+  end: () => pool.end(),
+};

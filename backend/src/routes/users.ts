@@ -2,9 +2,15 @@ import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { db } from '../db/client';
 import { writeAuditLog } from '../lib/audit';
+import { enterTenantOrg, withCrossTenantLookup } from '../lib/tenant-context';
 
 export async function userRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
+  // RLS backstop (migrations/000010): scope every query below to the
+  // caller's own org via the app.org_id GUC.
+  app.addHook('onRequest', async (request) => {
+    enterTenantOrg(request.user.org_id);
+  });
 
   // GET /api/users — list all users (admin only)
   app.get('/', async (request, reply) => {
@@ -42,10 +48,13 @@ export async function userRoutes(app: FastifyInstance) {
       const { email, password, role = 'admin' } = request.body;
       const normalizedEmail = email.toLowerCase().trim();
 
-      const { rows: existing } = await db.query(
+      // Email is a global identity, not per-org — this check must see across
+      // every org's users, so it deliberately crosses the tenant boundary
+      // (see tenant-context.ts's withCrossTenantLookup).
+      const { rows: existing } = await withCrossTenantLookup(() => db.query(
         'SELECT id FROM users WHERE email = $1',
         [normalizedEmail]
-      );
+      ));
       if (existing.length > 0) {
         return reply.status(409).send({ error: 'Email already registered' });
       }

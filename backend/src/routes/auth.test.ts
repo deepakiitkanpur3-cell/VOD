@@ -36,10 +36,14 @@ const mockRedisScan = redis.scan as jest.Mock;
 
 // POST /register runs its org+user inserts on a checked-out transaction
 // client (db.connect()), not the shared pool — this builds that mock client
-// so BEGIN / INSERT organizations / INSERT users / COMMIT resolve in order.
+// so BEGIN / set_config(app.rls_bypass) / INSERT organizations / INSERT users
+// / COMMIT resolve in order. The set_config call is the RLS escape hatch
+// (migrations/000010) letting this transaction's INSERT INTO users satisfy
+// WITH CHECK for a brand-new org no session context matches yet.
 function mockRegisterTransaction(userRow: Record<string, unknown>, orgId = 'org-new') {
   const clientQuery = jest.fn()
     .mockResolvedValueOnce(undefined)              // BEGIN
+    .mockResolvedValueOnce(undefined)              // SELECT set_config('app.rls_bypass', ...)
     .mockResolvedValueOnce({ rows: [{ id: orgId }] }) // INSERT INTO organizations
     .mockResolvedValueOnce({ rows: [userRow] })     // INSERT INTO users
     .mockResolvedValueOnce(undefined);              // COMMIT

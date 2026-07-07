@@ -9,6 +9,7 @@ import { config } from '../config';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
 import { writeAuditLog } from '../lib/audit';
+import { enterTenantOrg, withCrossTenantLookup } from '../lib/tenant-context';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -81,6 +82,11 @@ function hasValidImageMagicBytes(buffer: Buffer, mimetype: string): boolean {
 
 export async function uploadRoutes(app: FastifyInstance) {
   app.addHook('onRequest', app.authenticate);
+  // RLS backstop (migrations/000010): scope every query below to the
+  // caller's own org via the app.org_id GUC.
+  app.addHook('onRequest', async (request) => {
+    enterTenantOrg(request.user.org_id);
+  });
 
   // Parser for raw chunk bodies — scoped to this plugin, does not affect multipart routes
   app.addContentTypeParser(
@@ -97,10 +103,12 @@ export async function uploadRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
 
-    const { rows } = await db.query(
+    // Unscoped on purpose — this needs the row's real org to tell "doesn't
+    // exist" apart from "exists in another org" below (see tenant-context.ts).
+    const { rows } = await withCrossTenantLookup(() => db.query(
       'SELECT id, org_id, status FROM videos WHERE id = $1',
       [id]
-    );
+    ));
     // Cross-org → 404, not 403 (OWASP-08: don't confirm existence to an
     // unauthorized caller), matching every other tenant-scoped route.
     if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
@@ -195,10 +203,12 @@ export async function uploadRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Invalid video ID' });
     }
 
-    const { rows } = await db.query(
+    // Unscoped on purpose — needs the row's real org to tell "doesn't exist"
+    // apart from "exists in another org" below (see tenant-context.ts).
+    const { rows } = await withCrossTenantLookup(() => db.query(
       'SELECT org_id, thumbnail_path FROM videos WHERE id = $1',
       [id]
-    );
+    ));
     // Cross-org → 404, matching every other tenant-scoped route.
     if (rows.length === 0 || rows[0].org_id !== request.user.org_id) {
       return reply.status(404).send({ error: 'Video not found' });
@@ -277,10 +287,13 @@ export async function uploadRoutes(app: FastifyInstance) {
         return reply.status(415).send({ error: `Mimetype "${mimetype}" is not allowed.` });
       }
 
-      const { rows } = await db.query(
+      // Unscoped on purpose — this only checks uploaded_by, not org, and
+      // needs to see the row regardless of the caller's own org to make that
+      // distinction (see tenant-context.ts).
+      const { rows } = await withCrossTenantLookup(() => db.query(
         'SELECT id, uploaded_by, status FROM videos WHERE id = $1',
         [id]
-      );
+      ));
       if (rows.length === 0) return reply.status(404).send({ error: 'Video not found' });
       if (rows[0].uploaded_by !== request.user.sub) return reply.status(403).send({ error: 'Forbidden' });
       if (rows[0].status !== 'pending') {
