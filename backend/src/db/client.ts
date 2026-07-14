@@ -43,8 +43,22 @@ async function query<T extends QueryResultRow = any>(
     }
     return await client.query<T>(text, params);
   } finally {
-    await client.query(`SELECT set_config('app.org_id', '', false), set_config('app.rls_bypass', '', false)`);
-    client.release();
+    // The reset has to be able to fail without stranding the client. If this
+    // connection is already broken (DB restart, statement_timeout kill, LB idle
+    // reap) the reset query throws, and an unguarded `await` here would skip
+    // release() entirely and leak the client out of the pool for good — a few
+    // blips and pool.connect() blocks forever with nothing logged.
+    let resetErr: Error | undefined;
+    try {
+      await client.query(`SELECT set_config('app.org_id', '', false), set_config('app.rls_bypass', '', false)`);
+    } catch (err) {
+      resetErr = err as Error;
+      console.error({ err: resetErr }, 'failed to reset tenant GUCs; discarding pg client');
+    }
+    // Releasing *with* an error tells pg to destroy the connection instead of
+    // returning it to the pool, so a client whose GUCs we couldn't clear can
+    // never hand a stale app.org_id to the next tenant that checks it out.
+    client.release(resetErr);
   }
 }
 

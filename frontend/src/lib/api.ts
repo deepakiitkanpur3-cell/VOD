@@ -174,6 +174,28 @@ export const api = {
     }
   },
 
+  // Exchanges the httpOnly access token for a short-lived, read-only media token.
+  // <video> and <img> can't send a SameSite=Strict cookie on a cross-origin
+  // sub-resource load, so their URLs have to carry a credential — and a URL is the
+  // worst place to put one (history, Referer, access logs). This is the credential
+  // that's safe to put there: it only reads media, and the backend refuses it on
+  // every other route. Pass videoId to pin it to a single video (the player);
+  // omit it for an org-scoped token that covers a whole grid of thumbnails without
+  // one round-trip per card.
+  //
+  // Server-side only — it needs the access token from cookies(), which by design
+  // no client component can read.
+  async mediaToken(token: string, videoId?: string): Promise<string> {
+    const res = await fetch(`${BASE}/api/videos/media-token`, {
+      method: 'POST',
+      headers: { ...serverHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify(videoId ? { videoId } : {}),
+      cache: 'no-store',
+    });
+    const { token: mediaToken } = await handleResponse<{ token: string }>(res);
+    return mediaToken;
+  },
+
   thumbnailUrl(id: string, token?: string): string {
     return token
       ? `${BASE}/api/videos/${id}/thumbnail?token=${encodeURIComponent(token)}`

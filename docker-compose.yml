@@ -9,5 +9,19 @@ services:
     command: redis-server --appendonly yes
     restart: unless-stopped
 
+  pgadmin:
+    image: dpage/pgadmin4
+    container_name: vod_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@local.dev
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    restart: unless-stopped
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+
 volumes:
   redis_data:
+  pgadmin_data:

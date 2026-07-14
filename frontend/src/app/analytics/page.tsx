@@ -19,8 +19,12 @@ export default async function AnalyticsPage() {
     fetchError = msg;
   }
 
+  // Org-scoped media token for the thumbnails only — same reasoning as the dashboard
+  // grid, and best-effort for the same reason.
+  const mediaToken = await api.mediaToken(token.value).catch(() => undefined);
+
   return (
     // AnalyticsClient is a Client Component — handles chart interactions, expand/collapse
-    <AnalyticsClient initialData={data} errorMessage={fetchError} token={token.value} />
+    <AnalyticsClient initialData={data} errorMessage={fetchError} token={mediaToken} />
   );
 }

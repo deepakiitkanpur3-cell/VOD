@@ -80,7 +80,10 @@ function MathCaptcha({ value, onChange, onChallengeChange, error }: {
           className="flex items-center justify-center rounded-xl border border-slate-300 bg-slate-50 select-none shrink-0"
           style={{ height: 42, minWidth: 116, fontVariantNumeric: "tabular-nums" }}
         >
-          <span className="text-sm font-semibold text-slate-700 tracking-widest">
+          <span
+            data-testid="captcha-question"
+            className="text-sm font-semibold text-slate-700 tracking-widest"
+          >
             {challenge.question ? `${challenge.question} = ?` : '···'}
           </span>
         </div>

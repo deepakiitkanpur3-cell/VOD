@@ -172,6 +172,90 @@ describe("UploadFilePage — Step 2", () => {
     );
   });
 
+  // ── Resuming a paused upload ────────────────────────────────────────────────
+  //
+  // A File object can't survive a reload, so the user re-picks it by hand. The
+  // remaining chunks are sliced from whatever is selected *now* and appended to the
+  // existing server-side session, so resuming with the wrong file quietly assembles
+  // a corrupted video. Name + size is the only identity check available.
+  describe("resuming with a re-selected file", () => {
+    const ORIGINAL = { name: "lecture.mp4", size: 3 * CHUNK_SIZE };
+
+    // A paused session: 1 of 3 chunks landed before the page was reloaded.
+    function primePausedSession() {
+      sessionStorage.setItem("vod_pending_video", VALID_PENDING);
+      sessionStorage.setItem(
+        "vod_active_upload",
+        JSON.stringify({
+          uploadId: "test-upload-id",
+          videoId: "video-123",
+          totalChunks: 3,
+          fileName: ORIGINAL.name,
+          fileSize: ORIGINAL.size,
+        })
+      );
+      (api.getUploadStatus as jest.Mock).mockResolvedValue({
+        uploadId: "test-upload-id",
+        receivedChunks: [0],
+        totalChunks: 3,
+        createdAt: "2026-01-01T00:00:00Z",
+      });
+    }
+
+    function makeFile(name: string, size: number) {
+      const file = new File(["x"], name, { type: "video/mp4" });
+      // File size is read-only and jsdom won't honour real content of this size.
+      Object.defineProperty(file, "size", { value: size });
+      return file;
+    }
+
+    async function selectAndUpload(file: File) {
+      const user = userEvent.setup();
+      render(<UploadFilePage />);
+
+      await waitFor(() =>
+        expect(screen.getByText(/previous upload found/i)).toBeInTheDocument()
+      );
+
+      const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+      await user.upload(input, file);
+      await user.click(await screen.findByRole("button", { name: /resume upload/i }));
+    }
+
+    it("refuses to resume when a different file is selected, and uploads nothing", async () => {
+      primePausedSession();
+      await selectAndUpload(makeFile("some-other-lecture.mp4", ORIGINAL.size));
+
+      expect(
+        await screen.findByText(/not the file this upload was started with/i)
+      ).toBeInTheDocument();
+      expect(api.uploadChunk).not.toHaveBeenCalled();
+    });
+
+    // Same name, different bytes — e.g. the file was re-exported or re-encoded.
+    it("refuses to resume when the file name matches but the size does not", async () => {
+      primePausedSession();
+      await selectAndUpload(makeFile(ORIGINAL.name, ORIGINAL.size + 1));
+
+      expect(
+        await screen.findByText(/not the file this upload was started with/i)
+      ).toBeInTheDocument();
+      expect(api.uploadChunk).not.toHaveBeenCalled();
+    });
+
+    it("resumes from the first missing chunk when the same file is re-selected", async () => {
+      primePausedSession();
+      await selectAndUpload(makeFile(ORIGINAL.name, ORIGINAL.size));
+
+      // Chunk 0 already landed, so the resume must start at chunk 1 — and must not
+      // re-init a new upload session.
+      await waitFor(() => expect(api.uploadChunk).toHaveBeenCalled());
+      expect(api.initUpload).not.toHaveBeenCalled();
+      const firstChunkIndex = (api.uploadChunk as jest.Mock).mock.calls[0][2];
+      expect(firstChunkIndex).toBe(1);
+    });
+  });
+
   it("shows an error for a disallowed file type", async () => {
     sessionStorage.setItem("vod_pending_video", VALID_PENDING);
     render(<UploadFilePage />);
@@ -382,9 +466,12 @@ describe("UploadFilePage — Step 2", () => {
         videoId: "video-123",
         totalChunks: 1,
         fileName: "lecture.mp4",
+        // Must match the file selected below (1 byte), or the resume guard refuses it.
+        fileSize: 1,
       })
     );
-    // getUploadStatus returns empty for old session so we fall back to idle
+    // The session is still live server-side, so this resumes rather than starting
+    // fresh — the point of the test is that completing it clears both storage keys.
     (api.getUploadStatus as jest.Mock).mockResolvedValue({
       uploadId: "old-id",
       receivedChunks: [],

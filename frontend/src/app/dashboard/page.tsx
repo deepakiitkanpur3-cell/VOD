@@ -22,6 +22,11 @@ export default async function DashboardPage() {
     fetchError = msg;
   }
 
+  // One org-scoped media token for the whole grid — per-video tokens would cost a
+  // round-trip per card. Best-effort: thumbnails are decorative, so a failed mint
+  // should degrade to placeholder tiles rather than take down the dashboard.
+  const mediaToken = await api.mediaToken(token.value).catch(() => undefined);
+
   return (
     <div className="p-8 max-w-7xl">
       <div className="flex items-center justify-between mb-6 dashboard-header">
@@ -45,7 +50,7 @@ export default async function DashboardPage() {
       <h2 className="text-base font-semibold text-slate-800 mb-4">Video Library</h2>
 
       {/* VideoGrid is a Client Component — handles search/filter state in the browser */}
-      <VideoGrid videos={videos} errorMessage={fetchError} token={token.value} />
+      <VideoGrid videos={videos} errorMessage={fetchError} token={mediaToken} />
     </div>
   );
 }

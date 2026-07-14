@@ -26,6 +26,11 @@ export default async function VideoDetailPage({ params }: { params: Promise<{ id
     .then(r => r.totalViews)
     .catch(() => 0);
 
+  // The <video> URL carries a media token pinned to this one video, never the
+  // access token — see api.mediaToken(). Not best-effort: without it there's
+  // nothing to play, so let a failure surface rather than render a dead player.
+  const streamToken = await api.mediaToken(token.value, id);
+
   return (
     <div className="p-8 max-w-3xl animate-fade-up">
       <nav className="flex items-center gap-2 text-sm mb-6">
@@ -36,7 +41,7 @@ export default async function VideoDetailPage({ params }: { params: Promise<{ id
         <span className="text-slate-600 font-medium truncate max-w-xs">{video!.title}</span>
       </nav>
 
-      <VideoPlayerClient video={video!} streamToken={token.value} totalViews={totalViews} />
+      <VideoPlayerClient video={video!} streamToken={streamToken} totalViews={totalViews} />
     </div>
   );
 }

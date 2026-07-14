@@ -15,6 +15,8 @@ jest.mock("next/headers", () => ({
 jest.mock("@/lib/api", () => ({
   api: {
     getVideos: jest.fn(),
+    mediaToken: jest.fn(),
+    thumbnailUrl: jest.fn((id: string) => `/api/videos/${id}/thumbnail`),
   },
 }));
 
@@ -26,6 +28,9 @@ const mockVideos = [
     status: "ready" as const,
     file_size_bytes: 104857600,
     original_filename: "algo.mp4",
+    // Set so the grid actually renders an <img> — the thumbnail URL is where the
+    // media token has to show up instead of the access token.
+    thumbnail_path: "/uploads/thumbs/vid-1.jpg",
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
   },
@@ -38,6 +43,7 @@ beforeEach(() => {
       name === "vod_token" ? { name: "vod_token", value: "fake-token" } : undefined,
   });
   (api.getVideos as jest.Mock).mockResolvedValue(mockVideos);
+  (api.mediaToken as jest.Mock).mockResolvedValue("fake-media-token");
 });
 
 async function renderPage() {
@@ -46,6 +52,28 @@ async function renderPage() {
 }
 
 describe("DashboardPage", () => {
+  // The access token is httpOnly precisely so it never reaches the browser. Thumbnail
+  // URLs are rendered into the DOM, so what goes in them must be the read-only media
+  // token — never `fake-token`, the access token from the cookie.
+  it("builds thumbnail URLs from the media token, never the access token", async () => {
+    await renderPage();
+
+    expect(api.mediaToken).toHaveBeenCalledWith("fake-token");
+    const tokensUsed = (api.thumbnailUrl as jest.Mock).mock.calls.map(([, token]) => token);
+    expect(tokensUsed.length).toBeGreaterThan(0);
+    expect(tokensUsed).not.toContain("fake-token");
+    expect(new Set(tokensUsed)).toEqual(new Set(["fake-media-token"]));
+  });
+
+  it("still renders the library when minting the media token fails", async () => {
+    (api.mediaToken as jest.Mock).mockRejectedValue(new Error("mint failed"));
+    await renderPage();
+    expect(
+      screen.getByRole("heading", { name: /video library/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Introduction to Algorithms")).toBeInTheDocument();
+  });
+
   it("renders the Video Library heading", async () => {
     await renderPage();
     expect(

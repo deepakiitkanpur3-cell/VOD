@@ -6,6 +6,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { config } from './config';
+import { rateLimitRedis } from './lib/redis';
 import { authRoutes } from './routes/auth';
 import { videoRoutes, streamRoutes } from './routes/videos';
 import { uploadRoutes } from './routes/upload';
@@ -28,8 +29,20 @@ export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) 
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Upload-Id', 'X-Chunk-Index'],
   });
 
-  // Global rate limit — tighter per-route limits override this as needed
-  await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
+  // Global rate limit — tighter per-route limits override this as needed.
+  //
+  // Backed by Redis so counters are shared across processes. The default store is
+  // in-memory and per-process, which quietly defeats the limiters that actually
+  // matter: the 3-attempts-per-hour brute-force guard on login means 3×N attempts
+  // across N instances, and a restart or redeploy resets every counter to zero.
+  //
+  // Tests keep the in-memory store — they mock lib/redis, and per-suite counter
+  // isolation is what the existing rate-limit tests rely on.
+  await app.register(rateLimit, {
+    max: 100,
+    timeWindow: '1 minute',
+    ...(config.nodeEnv === 'test' ? {} : { redis: rateLimitRedis }),
+  });
 
   // Cookie plugin must be registered before JWT so jwtVerify() can read the cookie
   await app.register(cookie);
@@ -46,7 +59,26 @@ export async function buildApp(opts: Pick<FastifyServerOptions, 'logger'> = {}) 
       try {
         await request.jwtVerify();
       } catch (err) {
-        reply.send(err);
+        return reply.send(err);
+      }
+
+      // Only a full access token may authenticate an API request. Media tokens
+      // (purpose:'media') and refresh tokens ({sub, tokenId}) are signed with the
+      // same secret, so a signature check alone would let either be replayed as a
+      // session cookie — and a media token is designed to travel in a URL, where
+      // it leaks into history, Referer and logs. Without this, that leaked token
+      // would unlock the entire API.
+      //
+      // This invariant is also what lets FastifyJWT['user'] stay strictly typed:
+      // nothing but an access token ever reaches request.user.
+      const claims = request.user as {
+        purpose?: string;
+        email?: string;
+        role?: string;
+        org_id?: string;
+      };
+      if (claims.purpose || !claims.email || !claims.role || !claims.org_id) {
+        return reply.status(401).send({ error: 'Unauthorized' });
       }
     }
   );

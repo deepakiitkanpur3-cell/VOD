@@ -93,7 +93,7 @@ describe('Resumable upload — init / chunk / status', () => {
 
   beforeAll(async () => {
     app = await buildApp({ logger: false });
-    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin' });
+    authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: 'org-1' });
   });
 
   afterAll(() => app.close());

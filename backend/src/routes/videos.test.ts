@@ -1,4 +1,5 @@
 import { buildApp } from '../app';
+import { parseRange } from './videos';
 import { db } from '../db/client';
 import { redis } from '../lib/redis';
 import bcrypt from 'bcryptjs';
@@ -57,11 +58,25 @@ const OTHER_UUID = '00000000-0000-0000-0000-000000000000';
 describe('/api/videos routes', () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   let authToken: string;
+  let orgMediaToken: string;
+  let videoMediaToken: string;
+  let otherOrgMediaToken: string;
 
   beforeAll(async () => {
     app = await buildApp({ logger: false });
     // Sign directly — avoids login round-trip and is independent of OWASP-06 cookie fix
     authToken = app.jwt.sign({ sub: 'user-1', email: 'admin@iitk.ac.in', role: 'admin', org_id: ORG_ID });
+
+    // Media tokens as the /media-token route mints them: org-scoped (thumbnail
+    // grids) and video-scoped (the player). Signed here rather than fetched so the
+    // stream/thumbnail tests don't depend on the mint route also being correct.
+    orgMediaToken   = app.jwt.sign({ sub: 'user-1', org_id: ORG_ID, purpose: 'media' });
+    videoMediaToken = app.jwt.sign({ sub: 'user-1', org_id: ORG_ID, purpose: 'media', video_id: VALID_UUID });
+    // Pinned to the *same* video but issued to another org — so the only thing that
+    // can stop it is the org filter, not the video_id pin.
+    otherOrgMediaToken = app.jwt.sign({
+      sub: 'user-2', org_id: OTHER_ORG_ID, purpose: 'media', video_id: VALID_UUID,
+    });
   });
 
   afterAll(() => app.close());
@@ -584,13 +599,327 @@ describe('/api/videos routes', () => {
       expect(res.headers['cross-origin-resource-policy']).toBe('cross-origin');
     });
 
-    it('serves the thumbnail when authenticated via ?token= query param', async () => {
+    it('serves the thumbnail with an org-scoped media token in ?token=', async () => {
       mockQuery.mockResolvedValueOnce({ rows: [{ thumbnail_path: thumbPath }] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail?token=${orgMediaToken}`,
+      });
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('serves the thumbnail with a video-scoped media token', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ thumbnail_path: thumbPath }] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/thumbnail?token=${videoMediaToken}`,
+      });
+      expect(res.statusCode).toBe(200);
+    });
+
+    // The whole point of media tokens: a full access token is no longer honoured
+    // in a query string, so it can't be the thing that leaks into logs/history.
+    it('rejects a full access token in ?token=', async () => {
       const res = await app.inject({
         method: 'GET',
         url: `/api/videos/${VALID_UUID}/thumbnail?token=${authToken}`,
       });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── POST /api/videos/media-token ────────────────────────────────────────
+
+  describe('POST /api/videos/media-token', () => {
+    const mint = (payload: object = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/videos/media-token',
+        headers: { Cookie: `vod_token=${authToken}` },
+        payload,
+      });
+
+    it('returns 401 without a token', async () => {
+      const res = await app.inject({ method: 'POST', url: '/api/videos/media-token', payload: {} });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('mints an org-scoped media token when no videoId is given', async () => {
+      const res = await mint();
+      expect(res.statusCode).toBe(200);
+      const { token } = res.json();
+      const claims = app.jwt.verify<Record<string, unknown>>(token);
+      expect(claims).toMatchObject({ org_id: ORG_ID, purpose: 'media' });
+      expect(claims.video_id).toBeUndefined();
+    });
+
+    it('mints a video-scoped media token when videoId is given', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ '?column?': 1 }] } as never);
+      const res = await mint({ videoId: VALID_UUID });
+      expect(res.statusCode).toBe(200);
+      const claims = app.jwt.verify<Record<string, unknown>>(res.json().token);
+      expect(claims).toMatchObject({ org_id: ORG_ID, purpose: 'media', video_id: VALID_UUID });
+    });
+
+    it('returns 404 (not 403) for a videoId in another org — no token is minted', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] } as never); // org filter in WHERE excludes it
+      const res = await mint({ videoId: OTHER_UUID });
+      expect(res.statusCode).toBe(404);
+      expect(res.json().token).toBeUndefined();
+    });
+
+    it('returns 400 for a malformed videoId', async () => {
+      const res = await mint({ videoId: 'not-a-uuid' });
+      expect(res.statusCode).toBe(400);
+    });
+  });
+
+  // ─── Media tokens must not work as session credentials ───────────────────
+
+  describe('media token privilege separation', () => {
+    // A media token rides in a URL, so it will end up in history, Referer headers
+    // and access logs. If it were accepted as a session cookie it would be strictly
+    // worse than the access token it replaced. The authenticate decorator refuses it.
+    it('is rejected as a session cookie on a normal API route', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/videos',
+        headers: { Cookie: `vod_token=${orgMediaToken}` },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('cannot be used to delete a video', async () => {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: `/api/videos/${VALID_UUID}`,
+        headers: { Cookie: `vod_token=${videoMediaToken}` },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('cannot mint itself a fresh media token', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/videos/media-token',
+        headers: { Cookie: `vod_token=${orgMediaToken}` },
+        payload: {},
+      });
+      expect(res.statusCode).toBe(401);
+    });
+
+    // Refresh tokens are signed with the same secret and carry no org_id — they
+    // must not authenticate an API call either.
+    it('rejects a refresh token used as an access cookie', async () => {
+      const refreshToken = app.jwt.sign({ sub: 'user-1', tokenId: 'abc' }, { expiresIn: '7d' });
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/videos',
+        headers: { Cookie: `vod_token=${refreshToken}` },
+      });
+      expect(res.statusCode).toBe(401);
+    });
+  });
+
+  // ─── GET /api/videos/:id/stream ──────────────────────────────────────────
+
+  describe('GET /api/videos/:id/stream', () => {
+    let tmpDir: string;
+    let videoPath: string;
+    const SIZE = 5000;
+
+    beforeAll(() => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'vod-stream-test-'));
+      videoPath = join(tmpDir, 'lecture.mp4');
+      writeFileSync(videoPath, Buffer.alloc(SIZE, 0x61));
+    });
+
+    afterAll(() => {
+      unlinkSync(videoPath);
+    });
+
+    const ready = () => ({ rows: [{ file_path: videoPath, status: 'ready' }] });
+
+    const get = (headers: Record<string, string> = {}) =>
+      app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream`,
+        headers: { Cookie: `vod_token=${authToken}`, ...headers },
+      });
+
+    it('returns 401 with no cookie and no token', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/videos/${VALID_UUID}/stream` });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('streams with a video-scoped media token in ?token=', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream?token=${videoMediaToken}`,
+      });
       expect(res.statusCode).toBe(200);
     });
+
+    it('rejects a full access token in ?token=', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream?token=${authToken}`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    // An org-scoped token is enough for a thumbnail but deliberately NOT for the
+    // video itself — streaming requires a token pinned to this exact video.
+    it('rejects an org-scoped media token', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream?token=${orgMediaToken}`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    // The pin is what stops a token handed out for lecture A being replayed to
+    // fetch lecture B.
+    it('rejects a media token pinned to a different video', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${OTHER_UUID}/stream?token=${videoMediaToken}`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    // Pinned to this exact video, but minted for another org: the org filter in the
+    // WHERE clause must still exclude it, and the response must be 404 rather than
+    // anything that confirms the video exists.
+    it('returns 404 for a media token from another org, and scopes the query to that org', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream?token=${otherOrgMediaToken}`,
+      });
+      expect(res.statusCode).toBe(404);
+      expect(mockQuery).toHaveBeenCalledWith(expect.any(String), [VALID_UUID, OTHER_ORG_ID]);
+    });
+
+    it('rejects a token signed with the wrong secret', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/videos/${VALID_UUID}/stream?token=not-a-jwt`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('returns 409 when the video is not ready', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ file_path: null, status: 'processing' }] } as never);
+      expect((await get()).statusCode).toBe(409);
+    });
+
+    it('serves the whole file with no Range header', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get();
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-length']).toBe(String(SIZE));
+      expect(res.headers['accept-ranges']).toBe('bytes');
+    });
+
+    it('serves an explicit byte range as 206', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get({ Range: 'bytes=0-99' });
+      expect(res.statusCode).toBe(206);
+      expect(res.headers['content-range']).toBe(`bytes 0-99/${SIZE}`);
+      expect(res.headers['content-length']).toBe('100');
+      expect(res.rawPayload.length).toBe(100);
+    });
+
+    // Regression: `bytes=-N` is the RFC 7233 suffix form (the *last* N bytes).
+    // The old split('-') parse read it as start=NaN and blew up createReadStream.
+    it('serves a suffix range as the last N bytes', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get({ Range: 'bytes=-500' });
+      expect(res.statusCode).toBe(206);
+      expect(res.headers['content-range']).toBe(`bytes 4500-4999/${SIZE}`);
+      expect(res.headers['content-length']).toBe('500');
+      expect(res.rawPayload.length).toBe(500);
+    });
+
+    // Regression: `end` was never clamped to EOF, so the advertised
+    // Content-Length exceeded what the stream could ever deliver and the
+    // client hung waiting for bytes that don't exist.
+    it('clamps an over-long range to EOF and advertises the real length', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get({ Range: 'bytes=0-999999' });
+      expect(res.statusCode).toBe(206);
+      expect(res.headers['content-range']).toBe(`bytes 0-4999/${SIZE}`);
+      expect(res.headers['content-length']).toBe(String(SIZE));
+      expect(res.rawPayload.length).toBe(SIZE);
+    });
+
+    it('returns 416 when the range starts past EOF', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get({ Range: 'bytes=5000-6000' });
+      expect(res.statusCode).toBe(416);
+      expect(res.headers['content-range']).toBe(`bytes */${SIZE}`);
+    });
+
+    it('returns 416 for a zero-length suffix range', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      expect((await get({ Range: 'bytes=-0' })).statusCode).toBe(416);
+    });
+
+    // RFC 7233: a malformed Range is ignored, not rejected — a proxy sending a
+    // multi-range header should still get a playable response.
+    it('ignores a malformed Range and serves the full body', async () => {
+      mockQuery.mockResolvedValueOnce(ready() as never);
+      const res = await get({ Range: 'bytes=0-1,100-200' });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-length']).toBe(String(SIZE));
+    });
+  });
+});
+
+describe('parseRange', () => {
+  const SIZE = 5000;
+
+  it.each([
+    ['bytes=0-99',      { start: 0,    end: 99 }],
+    ['bytes=100-199',   { start: 100,  end: 199 }],
+    ['bytes=-500',      { start: 4500, end: 4999 }],
+    ['bytes=-99999',    { start: 0,    end: 4999 }], // suffix longer than the file
+    ['bytes=0-999999',  { start: 0,    end: 4999 }], // clamped to EOF
+    ['bytes=4999-4999', { start: 4999, end: 4999 }], // final byte
+  ])('parses %s', (header, expected) => {
+    expect(parseRange(header, SIZE)).toEqual(expected);
+  });
+
+  it('defaults an open-ended range to a 1 MiB window, clamped to EOF', () => {
+    expect(parseRange('bytes=0-', SIZE)).toEqual({ start: 0, end: 4999 });
+    expect(parseRange('bytes=0-', 10 * 1024 * 1024)).toEqual({ start: 0, end: 1024 * 1024 - 1 });
+  });
+
+  it.each([
+    'bytes=5000-',      // start at EOF
+    'bytes=6000-7000',  // start past EOF
+    'bytes=200-100',    // inverted
+    'bytes=-0',         // zero-length suffix
+  ])('reports %s as unsatisfiable', (header) => {
+    expect(parseRange(header, SIZE)).toBe('unsatisfiable');
+  });
+
+  it.each([
+    'bytes=abc-def',
+    'bytes=0-1,100-200', // multi-range
+    'items=0-99',        // wrong unit
+    'bytes=-',
+    '',
+  ])('reports %s as malformed', (header) => {
+    expect(parseRange(header, SIZE)).toBeNull();
   });
 });

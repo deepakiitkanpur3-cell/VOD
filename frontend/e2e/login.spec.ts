@@ -6,7 +6,8 @@ test.describe("Login page", () => {
   });
 
   test("renders sign-in form elements", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: /sign in/i })).toBeVisible();
+    // Heading is "Welcome back" (the /sign in/ text is only on the button and description)
+    await expect(page.getByRole("heading", { name: /welcome back/i })).toBeVisible();
     await expect(page.getByLabel(/email address/i)).toBeVisible();
     await expect(page.getByLabel(/^password/i)).toBeVisible();
     await expect(page.getByRole("button", { name: /sign in/i })).toBeVisible();
@@ -14,7 +15,8 @@ test.describe("Login page", () => {
 
   test("shows error alert when submitted with empty fields", async ({ page }) => {
     await page.getByRole("button", { name: /sign in/i }).click();
-    await expect(page.getByRole("alert")).toContainText(/please enter both/i);
+    // F-01: exclude Next.js route announcer (#__next-route-announcer__) which also has role="alert"
+    await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText(/please enter both/i);
   });
 
   test("toggles password visibility", async ({ page }) => {

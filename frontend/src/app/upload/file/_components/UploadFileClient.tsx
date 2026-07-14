@@ -43,8 +43,11 @@ const MAX_THUMBNAIL_SIZE_BYTES = 5 * 1024 * 1024;
 type ThumbnailStatus = 'idle' | 'uploading' | 'done' | 'error';
 
 interface PendingVideo { id: string; title: string; }
-interface ActiveUpload { uploadId: string; videoId: string; totalChunks: number; fileName: string; }
-interface ResumeInfo   { uploadId: string; startChunk: number; totalChunks: number; }
+// fileName/fileSize identify which file a paused session belongs to. A File object
+// can't survive a page reload, so the user re-picks it by hand on resume — and these
+// are the only things we can check it against (a File carries no content hash).
+interface ActiveUpload { uploadId: string; videoId: string; totalChunks: number; fileName: string; fileSize: number; }
+interface ResumeInfo   { uploadId: string; startChunk: number; totalChunks: number; fileName: string; fileSize: number; }
 
 function validateFile(f: File): string | null {
   if (!ALLOWED_MIME_TYPES.has(f.type)) return `File type "${f.type || 'unknown'}" is not allowed. Use MP4, MOV, MKV, or WebM.`;
@@ -172,7 +175,13 @@ export default function UploadFileClient() {
         clearTimeout(timeoutId);
         if (!isMountedRef.current) return;
         const startChunk = findFirstMissingChunk(status.receivedChunks, status.totalChunks);
-        setResumeInfo({ uploadId: active.uploadId, startChunk, totalChunks: status.totalChunks });
+        setResumeInfo({
+          uploadId:    active.uploadId,
+          startChunk,
+          totalChunks: status.totalChunks,
+          fileName:    active.fileName,
+          fileSize:    active.fileSize,
+        });
         updateStage('idle');
       })
       .catch(() => {
@@ -353,7 +362,20 @@ export default function UploadFileClient() {
     uploadThumbnailBestEffort();
 
     if (resumeInfo) {
-      // Resume from first missing chunk
+      // Resume from first missing chunk — but only if this is genuinely the same file.
+      // The remaining chunks get sliced from whatever File is selected now and appended
+      // to the *existing* server-side session at the old chunk offsets, so resuming with
+      // a different file assembles a silently corrupted video (and if the new file is
+      // shorter, the trailing slices are empty). The UI already asks the user to
+      // re-select the same file; this is what makes that an actual guarantee.
+      if (file.name !== resumeInfo.fileName || file.size !== resumeInfo.fileSize) {
+        setUploadError(
+          `That's not the file this upload was started with (expected "${resumeInfo.fileName}"). ` +
+          `Select that exact file to resume, or clear the selection to start over.`
+        );
+        return;
+      }
+
       const { uploadId, startChunk, totalChunks } = resumeInfo;
       setResumeInfo(null);
       uploadIdRef.current = uploadId;
@@ -383,6 +405,7 @@ export default function UploadFileClient() {
         videoId:     pending.id,
         totalChunks,
         fileName:    file.name,
+        fileSize:    file.size,
       } satisfies ActiveUpload));
 
       await runChunkUpload(pending.id, file, uploadId, totalChunks, 0);
